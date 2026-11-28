@@ -167,6 +167,19 @@ test("timeouts, log capacity and launch failures are explicit terminal states", 
   await assert.rejects(store.start(owner, { command: "true", cwd: "/definitely/missing/directory" }));
 });
 
+test("default timeout stops tasks and an explicit timeout overrides it", async t => {
+  const { store, owner, root } = await fixture(t, { defaultTimeoutSeconds: 1 });
+  const timed = await store.start(owner, { command: "sleep 60" });
+  assert.equal((await finished(store, owner.id, timed.id)).state, "timed_out");
+  const extended = await store.start(owner, { command: "sleep 2", timeoutSeconds: 4 });
+  assert.equal((await finished(store, owner.id, extended.id)).state, "completed");
+  const standard = new ManagedTaskStore({ root });
+  const task = await standard.start(owner, { command: "true" });
+  const record = JSON.parse(await readFile(join(directory(root, owner.id, task.id), "task.json"), "utf8"));
+  assert.equal(record.timeoutSeconds, 3600);
+  await finished(standard, owner.id, task.id);
+});
+
 test("quota reservations prevent simultaneous starts and release unused capacity after stopping", async t => {
   const { store, owner } = await fixture(t, { maxLogBytes: 1024, totalLogBytes: 1024 });
   const starts = await Promise.allSettled([

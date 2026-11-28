@@ -42,7 +42,7 @@ export const stopManagedTask = defineRpc({
 export const taskStartInput = z.object({
   command: z.string().trim().min(1).max(65536).describe("Original foreground command with full stdout/stderr. No output-limiting pipes such as npm test | tail or npm run dev | grep: common filters are rejected before execution. Retry without the filter; use task_logs tailLines/filter/before to limit only the agent's view. Do not bypass with another shell tool."),
   cwd: z.string().min(1).optional().describe("Working directory; defaults to the calling agent's directory."),
-  timeoutSeconds: z.number().int().min(1).max(604800).optional(),
+  timeoutSeconds: z.number().int().min(1).max(604800).optional().describe("Execution timeout in seconds; defaults to the server setting (3600 seconds by default). Maximum 604800 seconds."),
   label: z.string().trim().min(1).max(120).optional().describe("Short task name."),
   instruction: z.string().trim().min(1).max(2000).optional().describe("What to do when the task finishes, for example inspect failed tests and continue the original task."),
   notifyOnExit: z.boolean().default(true).describe("Automatically resume the owning agent with a short completion notice when idle. Do not sleep or poll just to wait. Set false only when deliberately monitoring completion yourself."),

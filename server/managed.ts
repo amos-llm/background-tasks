@@ -22,11 +22,11 @@ export interface TaskOwner { id: string; provider: string; cwd: string }
 type StartOptions = z.input<typeof taskStartInput>;
 export interface TaskCompletion { agentId: string; task: ManagedTask }
 export interface StoreOptions {
-  root?: string; maxLogBytes?: number; totalLogBytes?: number; retentionDays?: number; maxConcurrent?: number;
+  root?: string; maxLogBytes?: number; totalLogBytes?: number; retentionDays?: number; maxConcurrent?: number; defaultTimeoutSeconds?: number;
 }
-function configured(name: string, fallback: number) {
+function configured(name: string, fallback: number, maximum = Number.MAX_SAFE_INTEGER) {
   const value = Number(process.env[name]);
-  return Number.isSafeInteger(value) && value > 0 ? value : fallback;
+  return Number.isSafeInteger(value) && value > 0 && value <= maximum ? value : fallback;
 }
 function missing(error: unknown) { return (error as NodeJS.ErrnoException).code === "ENOENT"; }
 function agentKey(agentId: string) { return createHash("sha256").update(agentId).digest("hex"); }
@@ -49,6 +49,7 @@ export class ManagedTaskStore {
   private readonly maxLogBytes: number;
   private readonly totalLogBytes: number;
   private readonly maxConcurrent: number;
+  private readonly defaultTimeoutSeconds: number;
   private queue: Promise<unknown> = Promise.resolve();
   private cleanedAt = 0;
 
@@ -58,6 +59,7 @@ export class ManagedTaskStore {
     this.totalLogBytes = options.totalLogBytes ?? configured("BACKGROUND_TASKS_TOTAL_LOG_BYTES", 1024 * 1024 * 1024);
     this.retentionDays = options.retentionDays ?? configured("BACKGROUND_TASKS_RETENTION_DAYS", 7);
     this.maxConcurrent = options.maxConcurrent ?? configured("BACKGROUND_TASKS_MAX_CONCURRENT", 8);
+    this.defaultTimeoutSeconds = z.number().int().min(1).max(604800).parse(options.defaultTimeoutSeconds ?? configured("BACKGROUND_TASKS_DEFAULT_TIMEOUT_SECONDS", 3600, 604800));
   }
   private directory(agentId: string, id: string) {
     taskIdSchema.parse(id);
@@ -194,7 +196,7 @@ export class ManagedTaskStore {
       label: input.label, instruction: input.instruction, notifyOnExit: input.notifyOnExit ?? true,
       state: "starting", createdAt: Date.now(), endedAt: null, pid: null, start: null,
       runnerPid: null, runnerStart: null, exitCode: null, exitSignal: null,
-      maxLogBytes: this.maxLogBytes, timeoutSeconds: input.timeoutSeconds,
+      maxLogBytes: this.maxLogBytes, timeoutSeconds: input.timeoutSeconds ?? this.defaultTimeoutSeconds,
       logTruncated: false, error: null, stopReason: null,
     };
     await writeFile(join(dir, "task.json"), JSON.stringify(record), { mode: 0o600, flag: "wx" });

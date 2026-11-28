@@ -66,6 +66,8 @@ paseo plugin install git:amos-llm/background-tasks
 
 终止及超时先发 SIGTERM，3 秒后对身份仍匹配的进程组升级为 SIGKILL。命令 shell 退出但同组子进程仍运行时，任务继续保持运行中。自行清除任务标识、改变身份、脱离进程组的子进程不保证可安全终止。
 
+新任务默认在创建后 3600 秒（1 小时）超时，超时状态为 `timed_out`。可在 `task_start` 中通过 `timeoutSeconds` 为单个任务指定 1 至 604800 秒（7 天）；长期运行的服务和 watcher 也受此限制，应按需延长。默认值可通过下方环境变量调整。已有任务继续使用启动时的配置，不会追溯应用新默认值。
+
 后台任务界面仅查询 `task_start` 登记的任务，不扫描或展示 Codex / Pi 内置 shell、pi-background 等其他工具启动的进程。外部命令不会自动转为受管任务，也无法事后补回完整日志或退出码。
 
 ## 存储和配额
@@ -80,6 +82,7 @@ paseo plugin install git:amos-llm/background-tasks
 | `BACKGROUND_TASKS_MAX_LOG_BYTES` | `104857600`（100 MiB） | 单个任务的日志上限 |
 | `BACKGROUND_TASKS_TOTAL_LOG_BYTES` | `1073741824`（1 GiB） | 日志总预算；启动任务时预留该任务的完整额度 |
 | `BACKGROUND_TASKS_MAX_CONCURRENT` | `8` | 当前主机最多同时运行的受管任务数 |
+| `BACKGROUND_TASKS_DEFAULT_TIMEOUT_SECONDS` | `3600` | 未指定超时时的执行时限，范围 1 至 604800 秒 |
 | `BACKGROUND_TASKS_RETENTION_DAYS` | `7` | 已结束任务及日志保留天数 |
 
 到达单任务上限后，额外输出会触发停止任务，并明确标记 `log_limit` / `logTruncated`；不会悄悄丢掉前面的日志后仍声称完整。日志写入失败也会停止任务并记录错误。总预算不足时拒绝新任务；可等待已结束日志过期清理释放空间或增加配额。预算针对日志数据，不包含元数据和文件系统开销。已结束记录每分钟清理；运行中任务不按期限删除。状态未知的记录保留供排查。
