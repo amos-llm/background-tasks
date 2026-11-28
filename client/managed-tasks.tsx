@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, AppState, Platform, StyleSheet, Text, TextInput, View, type ScrollView as NativeScrollView } from "react-native";
 import { isActiveTask, type LogPage, type ManagedTask } from "../shared/managed";
 import { mergeLogPage, plainLog, type LogWindow } from "./log-format";
-import { latestTask, taskTitle } from "./task-presentation";
+import { latestTask, taskTitle, timeoutDuration } from "./task-presentation";
 import { TaskStatus } from "./task-status";
 
 export { stateLabels } from "./task-presentation";
@@ -144,6 +144,9 @@ function LogViewer({ agentId, task, theme, readLog, compact, stopping, onStop }:
       {currentTask.instruction && <Text selectable style={[styles.meta, { color: colors.foregroundMuted }]}>完成后：{currentTask.instruction}</Text>}
       <Text selectable style={[styles.meta, { color: colors.foregroundMuted }]}>
         工作目录：{currentTask.cwd}{"\n"}PID：{currentTask.pid ?? "—"} · 日志：{(totalBytes / 1024).toFixed(1)} KiB
+        {currentTask.timeoutSeconds !== undefined && <>{"\n"}超时时限：{timeoutDuration(currentTask.timeoutSeconds)}
+          {isActiveTask(currentTask) && <> · 预计超时：{new Date(currentTask.createdAt + currentTask.timeoutSeconds * 1000).toLocaleString()}</>}</>}
+        {currentTask.endedAt !== null && <>{"\n"}结束时间：{new Date(currentTask.endedAt).toLocaleString()}</>}
         {"\n"}已加载字节：{window?.start ?? 0}–{window?.end ?? 0} · 显示窗口最多 2 MiB
       </Text>
     </ScrollView>

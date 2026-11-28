@@ -9,7 +9,7 @@ const task = {
   command: "printf '=== 日志演示开始 ===\\n'; for i in {1..60}; do printf '[%s] INFO 进度 %02d/60\\n' \"$(date '+%H:%M:%S')\" \"$i\"; sleep 1; done; printf '=== 任务完成 ===\\n'",
   cwd: "/home/ubuntu/background-tasks", state: mode === "ended" ? "completed" : "running", createdAt: Date.now() - 17000,
   endedAt: mode === "ended" ? Date.now() : null, pid: 100, exitCode: mode === "ended" ? 0 : null, exitSignal: null,
-  logBytes: 40000, logTruncated: false, error: null,
+  logBytes: 40000, logTruncated: false, error: null, timeoutSeconds: 3600,
 };
 const second = { ...task, id: "e24c2613-f14b-463b-9def-880fc8d37204", command: "npm run dev -- --port 3000", label: "开发服务", instruction: "检查服务退出原因。" };
 if (mode === "failed") { task.state = "failed"; task.endedAt = Date.now(); task.exitCode = 1; task.label = "运行测试"; second.state = "completed"; second.endedAt = Date.now(); second.exitCode = 0; }

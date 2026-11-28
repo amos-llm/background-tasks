@@ -10,6 +10,7 @@ export const managedTaskSchema = z.object({
   label: z.string().optional(), instruction: z.string().optional(), notifyOnExit: z.boolean().optional(),
   notificationStatus: z.enum(["disabled", "pending", "delivered", "cancelled"]).optional(),
   state: managedStateSchema, createdAt: z.number(), endedAt: z.number().nullable(),
+  timeoutSeconds: z.number().optional(),
   pid: z.number().nullable(), exitCode: z.number().nullable(), exitSignal: z.string().nullable(),
   logBytes: z.number(), logTruncated: z.boolean(), error: z.string().nullable(),
 });

@@ -178,12 +178,14 @@ try {
   const controls = await evaluate("[...document.querySelector('aside').querySelectorAll('[role=button]')].filter(el=>!el.closest('header')&&el.getBoundingClientRect().top>=0&&el.getBoundingClientRect().top<180).map(el=>({height:el.getBoundingClientRect().height,right:el.getBoundingClientRect().right}))");
   assert.ok(controls.every(control => control.height >= 44 && control.right <= 390));
   assert.ok(await evaluate("document.querySelector('aside').innerText.includes(window.uiTest.command) && document.querySelector('aside').innerText.includes('工作目录：')"), "full command and directory should be visible immediately");
+  assert.ok(await evaluate("document.querySelector('aside').innerText.includes('超时时限：1小时') && document.querySelector('aside').innerText.includes('预计超时：')"), "the active task shows its timeout and deadline");
   assert.equal(await evaluate("!!document.querySelector('aside [aria-expanded], aside [aria-label=\"任务详情\"]')"), false, "task details should have no collapse control");
   await screenshot("mobile");
   await evaluate("(() => { const el = [...document.querySelectorAll('aside *')].find(el => el.scrollHeight > el.clientHeight + 100 && el.innerText.includes('第 200 行')); el.scrollTop = 0; el.dispatchEvent(new Event('scroll', { bubbles: true })); })()"); await waitFor("document.body.innerText.includes('已暂停跟随')"); await delay(600);
   const requestsBefore = await evaluate("window.uiTest.requests.length");
   await evaluate("window.uiTest.finish()");
   await waitFor("document.body.innerText.includes('已完成') && document.querySelector('[aria-label=\"后台任务列表\"]')?.textContent === '后台任务 0/3'");
+  assert.ok(await evaluate("document.querySelector('aside').innerText.includes('结束时间：') && !document.querySelector('aside').innerText.includes('预计超时：')"), "completed tasks show their end time instead of a pending deadline");
   assert.equal(await evaluate("window.uiTest.requests.length"), requestsBefore, "completing a task must not remount a paused viewer");
   assert.ok(await evaluate("document.body.innerText.includes('已完成') && !document.body.innerText.includes('运行中 ·') && document.body.innerText.includes('已暂停跟随')"));
   console.log("PASS: mobile row-to-log flow, sizing, and paused completion preserves history without remounting logs");

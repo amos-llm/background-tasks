@@ -175,6 +175,7 @@ test("default timeout stops tasks and an explicit timeout overrides it", async t
   assert.equal((await finished(store, owner.id, extended.id)).state, "completed");
   const standard = new ManagedTaskStore({ root });
   const task = await standard.start(owner, { command: "true" });
+  assert.equal(task.timeoutSeconds, 3600);
   const record = JSON.parse(await readFile(join(directory(root, owner.id, task.id), "task.json"), "utf8"));
   assert.equal(record.timeoutSeconds, 3600);
   await finished(standard, owner.id, task.id);

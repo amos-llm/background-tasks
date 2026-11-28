@@ -2,7 +2,7 @@ import type { ManagedTask } from "../shared/managed";
 
 export const stateLabels: Record<ManagedTask["state"], string> = {
   starting: "启动中", running: "运行中", completed: "已完成", failed: "失败", stopped: "已终止",
-  timed_out: "超时", log_limit: "日志达到上限", error: "任务错误", unknown: "状态未知",
+  timed_out: "执行超时", log_limit: "日志达到上限", error: "任务错误", unknown: "状态未知",
 };
 export function taskTone(state: ManagedTask["state"]) {
   if (state === "completed") return "statusSuccess";
@@ -60,4 +60,11 @@ export function elapsedTime(task: ManagedTask) {
   if (seconds < 60) return `${seconds}s`;
   if (seconds < 3600) return `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, "0")}s`;
   return `${Math.floor(seconds / 3600)}h ${Math.floor(seconds / 60) % 60}m`;
+}
+export function timeoutDuration(seconds: number) {
+  const parts = [Math.floor(seconds / 86400) && `${Math.floor(seconds / 86400)}天`,
+    Math.floor(seconds % 86400 / 3600) && `${Math.floor(seconds % 86400 / 3600)}小时`,
+    Math.floor(seconds % 3600 / 60) && `${Math.floor(seconds % 3600 / 60)}分钟`,
+    seconds % 60 && `${seconds % 60}秒`];
+  return parts.filter(Boolean).join(" ");
 }
