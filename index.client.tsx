@@ -2,7 +2,7 @@ import type { PluginButtonRegistration, PluginClientContext, PluginButtonContent
 import { useEffect, useState } from "react";
 
 import { TaskPopover, type TaskListState } from "./client/task-list";
-import { listManagedTasks, readTaskLog, stopManagedTask, type ManagedTask } from "./shared/managed";
+import { isSupportedProvider, listManagedTasks, readTaskLog, stopManagedTask, type ManagedTask } from "./shared/managed";
 import { TaskLogSidebar, type ReadLog } from "./client/managed-tasks";
 import { CompletionNotice, completionNoticeSchema } from "./client/completion-notice";
 import { completionNoticeKind, transformCompletionNotice } from "./client/completion-transform";
@@ -128,12 +128,12 @@ export default function contribute(client: PluginClientContext) {
     if (disposed) return;
     for (const [id] of states) {
       const agent = agents.get(id);
-      if (!agent?.workspaceId || !["codex", "pi"].includes(agent.provider) || agent.archivedAt) {
+      if (!agent?.workspaceId || !isSupportedProvider(agent.provider) || agent.archivedAt) {
         pills.get(id)?.remove(); pills.delete(id); states.delete(id); selectedTasks.delete(id);
       }
     }
     for (const agent of agents.values()) {
-      if (!agent.workspaceId || !["codex", "pi"].includes(agent.provider) || agent.archivedAt || states.has(agent.id)) continue;
+      if (!agent.workspaceId || !isSupportedProvider(agent.provider) || agent.archivedAt || states.has(agent.id)) continue;
       states.set(agent.id, { managedTasks: [], error: null, supported: true, loading: true });
       void refresh(agent.id);
     }

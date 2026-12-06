@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
-import { isActiveTask } from "../shared/managed";
+import { isActiveTask, isSupportedProvider } from "../shared/managed";
 import { ManagedTaskStore } from "./managed";
 
 type Paseo = PluginHandlerContext["paseo"];
@@ -14,8 +14,8 @@ export class TaskCompletionNotifier {
 
   constructor(private readonly store: ManagedTaskStore, private readonly onError: (error: unknown) => void = error => console.error("Background task notification failed", error)) {}
 
-  connect(paseo: Paseo) {
-    if (this.disposed) return;
+  connect(paseo: Paseo | undefined) {
+    if (this.disposed || !paseo) return;
     this.paseo = paseo;
     this.schedule(25);
   }
@@ -62,7 +62,7 @@ export class TaskCompletionNotifier {
         await agent.refresh();
         const current = agent.current();
         if (current?.archivedAt) { await this.store.cancelNotifications(agentId); continue; }
-        if (!current || !["codex", "pi"].includes(current.provider) || current.status !== "idle" || current.activeTurn || current.pendingPermissions?.length) continue;
+        if (!current || !isSupportedProvider(current.provider) || current.status !== "idle" || current.activeTurn || current.pendingPermissions?.length) continue;
         const events: { eventId: string; taskId: string }[] = [];
         for (const { task } of completions) {
           const current = await this.store.get(agentId, task.id);

@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { listTasks, stopTask } from "./shared/tasks";
 import { readProcess, selectTasks, snapshot } from "./server/processes";
-import { listManagedTasks, readTaskLog, stopManagedTask } from "./shared/managed";
+import { isSupportedProvider, listManagedTasks, readTaskLog, stopManagedTask } from "./shared/managed";
 import { ManagedTaskStore } from "./server/managed";
 import { registerTaskTools } from "./server/tools";
 import { TaskCompletionNotifier } from "./server/notifications";
@@ -13,12 +13,13 @@ export default function contribute(server: PluginServerContext) {
   const managed = new ManagedTaskStore();
   const notifier = new TaskCompletionNotifier(managed);
   const removeTools = registerTaskTools(server, managed, notifier);
+  void removeTools.bridge?.resumeIfConfigured().catch(error => console.error("Background task Antigravity MCP bridge startup failed", error));
   async function checkAgent(agentId: string, paseo: PluginHandlerContext["paseo"]) {
     if (process.platform !== "linux") throw new Error("受管后台任务需要 Linux 主机");
-    notifier.connect(paseo);
+    removeTools.connect(paseo);
     const agent = paseo.agents.ref(agentId);
     await agent.refresh();
-    if (!agent.current() || !["codex", "pi"].includes(agent.current()!.provider)) throw new Error("会话不可用");
+    if (!agent.current() || !isSupportedProvider(agent.current()!.provider)) throw new Error("会话不可用");
   }
   server.handle(listManagedTasks, async ({ agentId }, { paseo }) => {
     if (process.platform !== "linux") return { tasks: [], supported: false, retentionDays: managed.retentionDays };

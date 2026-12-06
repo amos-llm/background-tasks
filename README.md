@@ -1,8 +1,8 @@
 # Paseo 后台任务插件
 
-为 Codex / Pi 提供统一的后台任务工具、完整日志存储和实时日志面板。agent 默认只读取最后几行，你可以查看同一任务保存的全部输出。后台任务入口仅显示通过 `task_start` 启动的任务。
+为 Codex / Pi / Antigravity (`agy`) 提供统一的后台任务工具、完整日志存储和实时日志面板。agent 默认只读取最后几行，你可以查看同一任务保存的全部输出。后台任务入口仅显示通过 `task_start` 启动的任务。
 
-需要 Paseo >= 0.15.4 和 Linux daemon。Pi 需要可用的内置 MCP 或 `pi-mcp-adapter`，用来接收 Paseo 注入的工具。
+需要 Paseo >= 0.15.4 和 Linux daemon。Pi 需要可用的内置 MCP 或 `pi-mcp-adapter`，用来接收 Paseo 注入的工具。Antigravity (`agy`) 会由插件在首次打开会话时自动通过本地 Unix socket 桥接并安装 `~/.gemini/config/plugins/paseo-background-tasks` MCP 插件（因为当前 Paseo 内置的 `antigravity-provider` 尚未转发 `mcpServers`）；在非 Paseo 环境下运行 `agy` 时该桥接不暴露工具。
 
 ```sh
 paseo plugin install git:amos-llm/background-tasks
@@ -12,9 +12,9 @@ paseo plugin install git:amos-llm/background-tasks
 
 ## 使用
 
-新建 Codex / Pi agent 时，插件会在保留原有指令的基础上加入明确的执行规则：服务、watcher、构建、测试、类型检查、依赖安装、后台任务、可能耗时或需要完整日志的命令必须使用 `task_start`。即使模型打算等待命令完成，或预计很快结束，也适用；不能改用内置 shell 的前台执行、后台执行或 yield 功能。耗时不确定时也使用 `task_start`。普通 shell 用于文件查看、搜索、Git 查看和编辑等短操作；检查代码与运行构建/测试应拆开调用。工具被延迟加载时，规则要求先搜索 Paseo 的 `task_start`。
+新建 Codex / Pi / Antigravity (`agy`) agent 时，插件会在保留原有指令的基础上加入明确的执行规则：服务、watcher、构建、测试、类型检查、依赖安装、后台任务、可能耗时或需要完整日志的命令必须使用 `task_start`。即使模型打算等待命令完成，或预计很快结束，也适用；不能改用内置 shell（包括 `exec_command`、`run_command` 等）的前台执行、后台执行或 yield 功能。耗时不确定时也使用 `task_start`。普通 shell 用于文件查看、搜索、Git 查看和编辑等短操作；检查代码与运行构建/测试应拆开调用。工具被延迟加载时，规则要求先搜索 Paseo 或 `paseo-background-tasks` 的 `task_start`。
 
-这些规则和工具描述仍依赖模型遵守。当前 SDK 没有拦截 Codex / Pi 内置 shell 调用的 hook，插件不能保证模型每次都选择 `task_start`；硬性强制路由需要宿主或 provider 提供执行拦截能力。绕过该工具的命令不会出现在后台任务入口中，也无法事后补回日志。
+这些规则和工具描述仍依赖模型遵守。当前 SDK 没有拦截 Codex / Pi / Antigravity 内置 shell 调用的 hook，插件不能保证模型每次都选择 `task_start`；硬性强制路由需要宿主或 provider 提供执行拦截能力。绕过该工具的命令不会出现在后台任务入口中，也无法事后补回日志。
 
 例如直接说“启动 npm run dev，我要看实时完整日志”，也可明确指定“用 task_start 启动 npm run dev”。工具在会话打开时由 Paseo 注入，不需要单独部署 MCP 服务。安装或重载插件后，在会话空闲时发送下一条消息以使工具生效。启动指引仅在创建 agent 时加入并随配置保留，已有 agent 不会自动补写；已有会话可以明确指定工具，或新建 agent 获得指引。
 
@@ -68,7 +68,7 @@ paseo plugin install git:amos-llm/background-tasks
 
 新任务默认在创建后 3600 秒（1 小时）超时，超时状态为 `timed_out`。可在 `task_start` 中通过 `timeoutSeconds` 为单个任务指定 1 至 604800 秒（7 天）；长期运行的服务和 watcher 也受此限制，应按需延长。默认值可通过下方环境变量调整。已有任务继续使用启动时的配置，不会追溯应用新默认值。
 
-后台任务界面仅查询 `task_start` 登记的任务，不扫描或展示 Codex / Pi 内置 shell、pi-background 等其他工具启动的进程。外部命令不会自动转为受管任务，也无法事后补回完整日志或退出码。
+后台任务界面仅查询 `task_start` 登记的任务，不扫描或展示 Codex / Pi / Antigravity 内置 shell、pi-background 等其他工具启动的进程。外部命令不会自动转为受管任务，也无法事后补回完整日志或退出码。
 
 ## 存储和配额
 
@@ -84,6 +84,8 @@ paseo plugin install git:amos-llm/background-tasks
 | `BACKGROUND_TASKS_MAX_CONCURRENT` | `8` | 当前主机最多同时运行的受管任务数 |
 | `BACKGROUND_TASKS_DEFAULT_TIMEOUT_SECONDS` | `3600` | 未指定超时时的执行时限，范围 1 至 604800 秒 |
 | `BACKGROUND_TASKS_RETENTION_DAYS` | `7` | 已结束任务及日志保留天数 |
+| `BACKGROUND_TASKS_AGY_AUTO_INSTALL` | 启用 | 设为 `0` 可禁用自动写入 Antigravity MCP 插件清单（改为自行用 `agy mcp add` 指向 `$PASEO_HOME/background-tasks/mcp-stdio.cjs`） |
+| `BACKGROUND_TASKS_AGY_PLUGIN_DIR` | `~/.gemini/config/plugins/paseo-background-tasks` | Antigravity MCP 插件清单目录 |
 
 到达单任务上限后，额外输出会触发停止任务，并明确标记 `log_limit` / `logTruncated`；不会悄悄丢掉前面的日志后仍声称完整。日志写入失败也会停止任务并记录错误。总预算不足时拒绝新任务；可等待已结束日志过期清理释放空间或增加配额。预算针对日志数据，不包含元数据和文件系统开销。已结束记录每分钟清理；运行中任务不按期限删除。状态未知的记录保留供排查。
 
@@ -100,7 +102,7 @@ paseo plugin install "$PWD"
 
 本地源码修改后：`paseo plugin reload background-tasks`。卸载：`paseo plugin remove background-tasks`。
 
-重载或卸载插件不会自动终止独立 runner，也不会删除持久化日志。卸载前按需停止受管任务，数据目录可在确认没有存活任务后手动清理。
+重载或卸载插件不会自动终止独立 runner，也不会删除持久化日志。卸载前按需停止受管任务，数据目录和 `~/.gemini/config/plugins/paseo-background-tasks` 可在确认没有存活任务后手动清理。
 
 测试覆盖完整输出与模型摘要分离、UTF-8 游标、启动进程退出后的独立运行、TERM-resistant 子进程、超时、日志上限、并发配额、保留期、runner 异常恢复、会话隔离和 Pi/Codex 共用工具回调。真实 Codex 会话已验证演示任务，真实 Pi 1.5.0 + DeepSeek 会话已验证五个工具、完整输出、筛选/分页和任务终止。
 

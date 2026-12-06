@@ -2,9 +2,27 @@ import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
 import { managedStateSchema, taskIdSchema } from "../shared/managed";
 
 export const startNoticeKind = "background-tasks-started";
-const startNames = new Set(["task_start", "paseo.task_start", "mcp__paseo__task_start", "mcp_paseo_task_start", "paseo_task_start"]);
+const startNames = new Set([
+  "task_start",
+  "paseo.task_start", "mcp__paseo__task_start", "mcp_paseo_task_start", "paseo_task_start",
+  "paseo-background-tasks.task_start", "mcp__paseo-background-tasks__task_start",
+  "mcp_paseo-background-tasks_task_start", "paseo-background-tasks_task_start",
+]);
+const knownStartServer = /^(?:paseo|background[-_]tasks|paseo[-_]background[-_]tasks)(?:[_-](?:paseo|tasks|background[-_]tasks|paseo[-_]background[-_]tasks))?$/;
 
-// Codex preserves MCP structuredContent; Pi adapters may retain only JSON text.
+function isTaskStartTool(item: Extract<AgentTimelineItem, { type: "tool_call" }>) {
+  if (startNames.has(item.name)) return true;
+  if (item.name !== "call_mcp_tool" || item.detail.type !== "unknown") return false;
+  const input = item.detail.input;
+  if (!input || typeof input !== "object" || Array.isArray(input)) return false;
+  const record = input as Record<string, unknown>;
+  const toolName = record.ToolName ?? record.toolName ?? record.tool_name;
+  const serverName = record.ServerName ?? record.serverName ?? record.server_name;
+  return typeof toolName === "string" && startNames.has(toolName)
+    && typeof serverName === "string" && knownStartServer.test(serverName);
+}
+
+// Codex preserves MCP structuredContent; Pi and Antigravity may retain only JSON text.
 // Follow known result envelopes, never UUIDs found in logs or command strings.
 function startedTaskId(value: unknown, depth = 0): string | undefined {
   if (depth > 5) return;
@@ -34,7 +52,7 @@ function startedTaskId(value: unknown, depth = 0): string | undefined {
 }
 
 export function transformTaskStart(item: Extract<AgentTimelineItem, { type: "tool_call" }>) {
-  if (item.status !== "completed" || !startNames.has(item.name) || item.detail.type !== "unknown") return;
+  if (item.status !== "completed" || item.detail.type !== "unknown" || !isTaskStartTool(item)) return;
   const id = startedTaskId(item.detail.output);
   if (!id) return;
   return { items: [{ type: "plugin" as const, kind: startNoticeKind, version: 1, data: { taskIds: [id] } }] };

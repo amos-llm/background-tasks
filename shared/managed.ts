@@ -1,12 +1,17 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
 
+export const supportedProviders = ["codex", "pi", "antigravity"] as const;
+export type SupportedProvider = (typeof supportedProviders)[number];
+export function isSupportedProvider(provider: string | undefined | null): provider is SupportedProvider {
+  return provider !== undefined && provider !== null && (supportedProviders as readonly string[]).includes(provider);
+}
 export const taskIdSchema = z.string().uuid();
 export const managedStateSchema = z.enum([
   "starting", "running", "completed", "failed", "stopped", "timed_out", "log_limit", "error", "unknown",
 ]);
 export const managedTaskSchema = z.object({
-  id: taskIdSchema, command: z.string(), cwd: z.string(), provider: z.enum(["codex", "pi"]),
+  id: taskIdSchema, command: z.string(), cwd: z.string(), provider: z.enum(supportedProviders),
   label: z.string().optional(), instruction: z.string().optional(), notifyOnExit: z.boolean().optional(),
   notificationStatus: z.enum(["disabled", "pending", "delivered", "cancelled"]).optional(),
   state: managedStateSchema, createdAt: z.number(), endedAt: z.number().nullable(),

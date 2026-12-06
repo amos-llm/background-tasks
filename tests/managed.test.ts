@@ -239,18 +239,18 @@ test("live UTF-8 fragments wait for complete characters and terminal fragments d
   assert.ok(!tail.text.includes("�")); assert.equal(tail.displayTruncated, true);
 });
 
-test("the same attached tool definitions execute for Pi and Codex and isolate callers", async t => {
+test("the same attached tool definitions execute for Pi, Codex and Antigravity and isolate callers", async t => {
   const { store, owner, owners } = await fixture(t);
   const hooks = new Map<string, any>();
   const unregister = registerTaskTools({ addHook(name: string, handler: any) {
     hooks.set(name, handler); return () => { hooks.delete(name); };
-  } } as unknown as PluginServerContext, store);
+  } } as unknown as PluginServerContext, store, undefined, { autoInstallAgyPlugin: false });
   const hook = hooks.get("agent.open.before");
   const create = hooks.get("agent.create.before");
-  for (const provider of ["pi", "codex"]) {
+  for (const provider of ["pi", "codex", "antigravity"]) {
     const agent = { ...owner, id: randomUUID(), provider, title: null, workspaceId: null, parentAgentId: null };
     owners.push(agent);
-    const request = { provider, purpose: "interactive", tools: [] };
+    const request = { agentId: agent.id, cwd: owner.cwd, provider, purpose: "interactive", env: { EXISTING: "1" }, tools: [] };
     const existingConfig = { provider, cwd: owner.cwd, systemPrompt: "Keep this existing instruction.", model: "test-model" };
     const creation = { config: existingConfig, env: { TEST_ENV: "preserved" } };
     const guided = await create({ request: creation });
@@ -268,6 +268,14 @@ test("the same attached tool definitions execute for Pi and Codex and isolate ca
     assert.ok(fresh.config.systemPrompt.startsWith("[Paseo background-tasks]"));
     const attached = await hook({ request });
     assert.equal(attached.tools.length, 5);
+    assert.equal(attached.env.EXISTING, "1");
+    if (provider === "antigravity") {
+      assert.ok(attached.env.PASEO_BACKGROUND_TASKS_SOCKET);
+      assert.match(attached.env.PASEO_BACKGROUND_TASKS_TOKEN, /^[a-f0-9]{64}$/);
+    } else {
+      assert.equal(attached.env.PASEO_BACKGROUND_TASKS_SOCKET, undefined);
+      assert.equal(attached.env.PASEO_BACKGROUND_TASKS_TOKEN, undefined);
+    }
     const tools = new Map<string, AgentToolDefinition>(attached.tools.map((tool: AgentToolDefinition) => [tool.name, tool]));
     const context = { agent, paseo: { agents: { ref: () => ({ refresh: async () => {}, current: () => ({ provider, status: "running" }) }) } } as any, signal: new AbortController().signal };
     const start = tools.get("task_start")!;

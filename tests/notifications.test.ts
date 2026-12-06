@@ -90,11 +90,14 @@ test("busy agents queue results; idle delivery includes each result and instruct
 test("completion while the notifier is unloaded is recovered by a new store and isolated by owner", async t => {
   const f = await fixture(t);
   const other = { ...f.owner, id: randomUUID(), provider: "pi" };
+  const agy = { ...f.owner, id: randomUUID(), provider: "antigravity" };
   f.snapshots.set(other.id, { provider: "pi", status: "running" });
+  f.snapshots.set(agy.id, { provider: "antigravity", status: "running" });
   const task = await f.store.start(f.owner, { command: node("setTimeout(()=>console.log('after-reload'),200)") });
   const otherTask = await f.store.start(other, { command: "true" });
+  const agyTask = await f.store.start(agy, { command: "true" });
   await f.notifier.dispose();
-  await Promise.all([finished(f.store, f.owner.id, task.id), finished(f.store, other.id, otherTask.id)]);
+  await Promise.all([finished(f.store, f.owner.id, task.id), finished(f.store, other.id, otherTask.id), finished(f.store, agy.id, agyTask.id)]);
   f.current.status = "idle";
   const recoveredStore = new ManagedTaskStore({ root: f.root });
   const recovered = new TaskCompletionNotifier(recoveredStore);
@@ -105,9 +108,11 @@ test("completion while the notifier is unloaded is recovered by a new store and 
   assert.equal(f.sent[0].agentId, f.owner.id);
   assert.equal(events(f.sent[0])[0].taskId, task.id);
   assert.equal((await recoveredStore.get(other.id, otherTask.id)).notificationStatus, "pending");
+  assert.equal((await recoveredStore.get(agy.id, agyTask.id)).notificationStatus, "pending");
   f.snapshots.get(other.id).status = "idle";
+  f.snapshots.get(agy.id).status = "idle";
   await recovered.flush();
-  assert.equal(f.sent[1].agentId, other.id);
+  assert.deepEqual(new Set(f.sent.slice(1).map(item => item.agentId)), new Set([other.id, agy.id]));
 });
 
 test("manual stop cancels both running and already queued completion notifications", async t => {

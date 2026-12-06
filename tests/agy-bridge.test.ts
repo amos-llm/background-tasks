@@ -1,0 +1,212 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { setTimeout as delay } from "node:timers/promises";
+import test from "node:test";
+import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
+import { isActiveTask } from "../shared/managed";
+import { ManagedTaskStore } from "../server/managed";
+import { TaskCompletionNotifier } from "../server/notifications";
+import { registerTaskTools } from "../server/tools";
+
+function startMcpClient(scriptPath: string, env: Record<string, string>) {
+  const child = spawn(process.execPath, [scriptPath], { env: { ...process.env, ...env }, stdio: ["pipe", "pipe", "pipe"] });
+  const lines = createInterface({ input: child.stdout });
+  const pending = new Map<number, (message: any) => void>();
+  let nextId = 1;
+  lines.on("line", line => {
+    if (!line.trim()) return;
+    const message = JSON.parse(line);
+    const resolve = pending.get(message.id);
+    if (resolve) { pending.delete(message.id); resolve(message); }
+  });
+  return {
+    request(method: string, params: Record<string, unknown> = {}) {
+      const id = nextId++;
+      return new Promise<any>((resolve, reject) => {
+        const timer = setTimeout(() => { pending.delete(id); reject(new Error(`MCP timeout: ${method}`)); }, 5000);
+        pending.set(id, message => { clearTimeout(timer); resolve(message); });
+        child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+      });
+    },
+    notify(method: string, params: Record<string, unknown> = {}) {
+      child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method, params }) + "\n");
+    },
+    async close() {
+      child.stdin.end();
+      lines.close();
+      await new Promise<void>(resolve => {
+        if (child.exitCode !== null) resolve();
+        else child.once("close", () => resolve());
+      });
+    },
+  };
+}
+
+test("Antigravity stdio MCP bridge exposes tools, executes tasks, isolates agents, and installs plugin manifest", async t => {
+  const root = await mkdtemp(join(tmpdir(), "bg-agy-bridge-"));
+  const agyPluginDir = join(root, "gemini-plugins", "paseo-background-tasks");
+  const agyMcpConfigPath = join(root, "gemini-mcp.json");
+  const workdir = join(root, "work");
+  const store = new ManagedTaskStore({ root: join(root, "state"), maxLogBytes: 512 * 1024, totalLogBytes: 4 * 1024 * 1024 });
+  const agentId = randomUUID();
+  const otherAgentId = randomUUID();
+  const snapshots = new Map<string, any>([
+    [agentId, { provider: "antigravity", cwd: workdir, status: "running", activeTurn: null, pendingPermissions: [], archivedAt: null, title: "Agy Test" }],
+    [otherAgentId, { provider: "antigravity", cwd: workdir, status: "running", activeTurn: null, pendingPermissions: [], archivedAt: null, title: "Other Agy" }],
+  ]);
+  const sent: { agentId: string; text: string }[] = [];
+  const paseo = {
+    agents: {
+      ref(id: string) {
+        return {
+          refresh: async () => {},
+          current: () => snapshots.get(id) ?? null,
+          async send(text: string) { sent.push({ agentId: id, text }); },
+        };
+      },
+    },
+  } as unknown as PluginHandlerContext["paseo"];
+  const notifier = new TaskCompletionNotifier(store);
+  const hooks = new Map<string, any>();
+  const unregister = registerTaskTools(
+    { addHook(name: string, handler: any) { hooks.set(name, handler); return () => { hooks.delete(name); }; } } as unknown as PluginServerContext,
+    store, notifier, { agyPluginDir, agyMcpConfigPath, autoInstallAgyPlugin: true },
+  );
+  await writeFile(join(root, "keep"), "ok");
+  await (await import("node:fs/promises")).mkdir(workdir, { recursive: true });
+  t.after(async () => {
+    await unregister();
+    for (const id of [agentId, otherAgentId]) {
+      for (const task of await store.list(id)) {
+        if (isActiveTask(task)) await store.stop(id, task.id);
+      }
+    }
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const opened = await hooks.get("agent.open.before")({
+    request: { agentId, provider: "antigravity", cwd: workdir, workspaceId: "ws-1", title: "Agy Test", purpose: "interactive", env: { BASE: "1" }, tools: [] },
+  }, { paseo });
+  assert.equal(opened.env.BASE, "1");
+  assert.equal(opened.env.PASEO_BACKGROUND_TASKS_SOCKET, join(store.root, "mcp.sock"));
+  assert.match(opened.env.PASEO_BACKGROUND_TASKS_TOKEN, /^[a-f0-9]{64}$/);
+  assert.equal((await stat(join(store.root, "mcp.sock"))).mode & 0o777, 0o600);
+  assert.equal((await stat(join(store.root, "bridge-secret"))).mode & 0o777, 0o600);
+
+  // Plugin manifest installed for Antigravity CLI discovery.
+  const pluginManifest = JSON.parse(await readFile(join(agyPluginDir, "plugin.json"), "utf8"));
+  assert.equal(pluginManifest.name, "paseo-background-tasks");
+  const mcpConfig = JSON.parse(await readFile(join(agyPluginDir, "mcp_config.json"), "utf8"));
+  assert.equal(mcpConfig.mcpServers.paseo.command, process.execPath);
+  const stdioScript = mcpConfig.mcpServers.paseo.args[0];
+  assert.equal(stdioScript, join(store.root, "mcp-stdio.cjs"));
+
+  // Standalone agy (outside Paseo) sees zero tools and no errors.
+  const standalone = startMcpClient(stdioScript, {
+    PASEO_BACKGROUND_TASKS_SOCKET: "", PASEO_BACKGROUND_TASKS_TOKEN: "", PASEO_AGENT_ID: "",
+  });
+  t.after(() => standalone.close());
+  assert.deepEqual((await standalone.request("server/discover")).result, {});
+  const initStandalone = await standalone.request("initialize", { protocolVersion: "2025-11-25" });
+  assert.equal(initStandalone.result.protocolVersion, "2025-11-25");
+  standalone.notify("notifications/initialized");
+  assert.deepEqual((await standalone.request("tools/list")).result.tools, []);
+  const standaloneCall = await standalone.request("tools/call", { name: "task_start", arguments: { command: "true" } });
+  assert.equal(standaloneCall.result.isError, true);
+
+  // Authenticated Antigravity session inside Paseo executes all 5 tools.
+  const client = startMcpClient(stdioScript, {
+    PASEO_BACKGROUND_TASKS_SOCKET: opened.env.PASEO_BACKGROUND_TASKS_SOCKET,
+    PASEO_BACKGROUND_TASKS_TOKEN: opened.env.PASEO_BACKGROUND_TASKS_TOKEN,
+    PASEO_AGENT_ID: agentId,
+  });
+  t.after(() => client.close());
+  await client.request("initialize", { protocolVersion: "2025-11-25" });
+  client.notify("notifications/initialized");
+  const listed = await client.request("tools/list");
+  assert.deepEqual(listed.result.tools.map((tool: any) => tool.name), ["task_start", "task_status", "task_logs", "task_stop", "task_list"]);
+  const startSchema = listed.result.tools.find((tool: any) => tool.name === "task_start").inputSchema;
+  assert.deepEqual(startSchema.required, ["command"]);
+
+  // Output-filtering command is rejected cleanly as MCP isError without creating a task.
+  const rejected = await client.request("tools/call", { name: "task_start", arguments: { command: "npm test | tail -20" } });
+  assert.equal(rejected.result.isError, true);
+  assert.match(rejected.result.content[0].text, /task_logs/);
+
+  // Real task_start -> task_status -> task_logs -> task_list -> completion notification.
+  const started = await client.request("tools/call", {
+    name: "task_start",
+    arguments: { command: "printf 'agy-line-1\\nagy-line-2\\n'; sleep 0.2", label: "Agy 演示", instruction: "继续检查。" },
+  });
+  assert.notEqual(started.result.isError, true);
+  const parsedText = JSON.parse(started.result.content[0].text);
+  assert.equal(parsedText.task.provider, "antigravity");
+  assert.equal(parsedText.task.id, started.result.structuredContent.task.id);
+  const taskId = parsedText.task.id;
+
+  // Wait for completion and verify task_status, task_logs, task_list, and completion notification.
+  let status;
+  for (let attempt = 0; attempt < 100; attempt++) {
+    status = (await client.request("tools/call", { name: "task_status", arguments: { taskId } })).result.structuredContent;
+    if (!isActiveTask(status)) break;
+    await delay(25);
+  }
+  assert.equal(status.state, "completed");
+  const logs = (await client.request("tools/call", { name: "task_logs", arguments: { taskId, filter: "line-2" } })).result.structuredContent;
+  assert.equal(logs.text, "agy-line-2");
+  const taskList = (await client.request("tools/call", { name: "task_list", arguments: {} })).result.structuredContent;
+  assert.equal(taskList.total, 1);
+  assert.equal(taskList.tasks[0].id, taskId);
+
+  // Verify task_stop cancels and stops a running task.
+  const longRunning = (await client.request("tools/call", { name: "task_start", arguments: { command: "sleep 60" } })).result.structuredContent.task;
+  const stopped = (await client.request("tools/call", { name: "task_stop", arguments: { taskId: longRunning.id } })).result.structuredContent;
+  assert.equal(stopped.stopped, true);
+
+  // Verify completion notification wakes idle Antigravity agent for the first task only.
+  snapshots.get(agentId).status = "idle";
+  await notifier.flush();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].agentId, agentId);
+  assert.ok(sent[0].text.includes(taskId));
+  assert.ok(!sent[0].text.includes(longRunning.id));
+
+  // Verify token forging and cross-agent isolation fail.
+  const forged = startMcpClient(stdioScript, {
+    PASEO_BACKGROUND_TASKS_SOCKET: opened.env.PASEO_BACKGROUND_TASKS_SOCKET,
+    PASEO_BACKGROUND_TASKS_TOKEN: opened.env.PASEO_BACKGROUND_TASKS_TOKEN,
+    PASEO_AGENT_ID: otherAgentId,
+  });
+  t.after(() => forged.close());
+  await forged.request("initialize");
+  const forgedList = await forged.request("tools/list");
+  assert.ok(forgedList.error);
+  const forgedCall = await forged.request("tools/call", { name: "task_list", arguments: {} });
+  assert.equal(forgedCall.result.isError, true);
+});
+
+test("Antigravity bridge skips plugin auto-install when manual mcp_config.json already configures mcp-stdio.cjs", async t => {
+  const root = await mkdtemp(join(tmpdir(), "bg-agy-manual-"));
+  const agyPluginDir = join(root, "gemini-plugins", "paseo-background-tasks");
+  const agyMcpConfigPath = join(root, "mcp_config.json");
+  const stateDir = join(root, "state");
+  await writeFile(agyMcpConfigPath, JSON.stringify({
+    mcpServers: { custom: { command: process.execPath, args: [join(stateDir, "mcp-stdio.cjs")] } },
+  }));
+  const store = new ManagedTaskStore({ root: stateDir });
+  const hooks = new Map<string, any>();
+  const unregister = registerTaskTools(
+    { addHook(name: string, handler: any) { hooks.set(name, handler); return () => { hooks.delete(name); }; } } as unknown as PluginServerContext,
+    store, undefined, { agyPluginDir, agyMcpConfigPath, autoInstallAgyPlugin: true },
+  );
+  t.after(async () => { await unregister(); await rm(root, { recursive: true, force: true }); });
+  await hooks.get("agent.open.before")({
+    request: { agentId: randomUUID(), provider: "antigravity", cwd: root, workspaceId: null, title: null, purpose: "interactive", env: {}, tools: [] },
+  });
+  await assert.rejects(stat(join(agyPluginDir, "plugin.json")), { code: "ENOENT" });
+});
