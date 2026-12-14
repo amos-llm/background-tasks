@@ -21,5 +21,9 @@ export function plainLog(text: string) {
     .replace(/\x1b\][\s\S]*?(?:\x07|\x1b\\)/g, "")
     .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")
     .replace(/\r\n/g, "\n")
-    .split("\n").map(line => line.split("\r").at(-1) ?? "").join("\n");
+    .split("\n").map(line => {
+      const parts = line.split("\r");
+      for (let i = parts.length - 1; i >= 0; i--) if (parts[i].length > 0) return parts[i];
+      return "";
+    }).join("\n");
 }

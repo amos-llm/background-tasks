@@ -210,3 +210,65 @@ test("Antigravity bridge skips plugin auto-install when manual mcp_config.json a
   });
   await assert.rejects(stat(join(agyPluginDir, "plugin.json")), { code: "ENOENT" });
 });
+
+test("Antigravity bridge close() during start() does not deadlock and cleans up socket", async t => {
+  const root = await mkdtemp(join(tmpdir(), "bg-agy-close-race-"));
+  const { AntigravityMcpBridge } = await import("../server/mcp-bridge");
+  const bridge = new AntigravityMcpBridge({ root, tools: [], autoInstallAgyPlugin: false });
+  t.after(async () => { await bridge.close(); await rm(root, { recursive: true, force: true }); });
+  const startPromise = bridge.start();
+  const closePromise = bridge.close();
+  await Promise.race([
+    Promise.all([startPromise, closePromise]),
+    delay(2000).then(() => assert.fail("bridge.close() deadlocked while start() was in flight")),
+  ]);
+  await assert.rejects(stat(bridge.socketPath), { code: "ENOENT" });
+});
+
+test("Antigravity bridge preserves multi-byte UTF-8 payloads across chunked socket writes", async t => {
+  const root = await mkdtemp(join(tmpdir(), "bg-agy-utf8-"));
+  const workdir = join(root, "work");
+  await (await import("node:fs/promises")).mkdir(workdir, { recursive: true });
+  const store = new ManagedTaskStore({ root: join(root, "state"), maxLogBytes: 512 * 1024, totalLogBytes: 4 * 1024 * 1024 });
+  const agentId = randomUUID();
+  const paseo = {
+    agents: {
+      ref: () => ({
+        refresh: async () => {},
+        current: () => ({ provider: "antigravity", cwd: workdir, status: "running", activeTurn: null, pendingPermissions: [], archivedAt: null }),
+      }),
+    },
+  } as unknown as PluginHandlerContext["paseo"];
+  const hooks = new Map<string, any>();
+  const unregister = registerTaskTools(
+    { addHook(name: string, handler: any) { hooks.set(name, handler); return () => { hooks.delete(name); }; } } as unknown as PluginServerContext,
+    store, undefined, { autoInstallAgyPlugin: false },
+  );
+  t.after(async () => { await unregister(); await rm(root, { recursive: true, force: true }); });
+  const opened = await hooks.get("agent.open.before")({
+    request: { agentId, provider: "antigravity", cwd: workdir, workspaceId: "ws-1", title: "UTF8", purpose: "interactive", env: {}, tools: [] },
+  }, { paseo });
+  const client = startMcpClient(join(store.root, "mcp-stdio.cjs"), {
+    PASEO_BACKGROUND_TASKS_SOCKET: opened.env.PASEO_BACKGROUND_TASKS_SOCKET,
+    PASEO_BACKGROUND_TASKS_TOKEN: opened.env.PASEO_BACKGROUND_TASKS_TOKEN,
+    PASEO_AGENT_ID: agentId,
+  });
+  t.after(() => client.close());
+  await client.request("initialize");
+  const label = "中文任务";
+  const instruction = "检查结果：".repeat(300);
+  const started = await client.request("tools/call", {
+    name: "task_start",
+    arguments: { command: `node -e "console.log('你好世界'.repeat(3000))"`, label, instruction },
+  });
+  assert.notEqual(started.result.isError, true);
+  const taskId = started.result.structuredContent.task.id;
+  for (let i = 0; i < 100; i++) {
+    const st = (await client.request("tools/call", { name: "task_status", arguments: { taskId } })).result.structuredContent;
+    if (!isActiveTask(st)) break;
+    await delay(25);
+  }
+  const logs = (await client.request("tools/call", { name: "task_logs", arguments: { taskId } })).result.structuredContent;
+  assert.ok(!logs.text.includes("\uFFFD"), "chunked UTF-8 response must not contain replacement characters");
+  assert.equal(logs.task.instruction, instruction);
+});

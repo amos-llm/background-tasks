@@ -35,13 +35,22 @@ function owned(list) {
 meta.runnerPid = process.pid;
 meta.runnerStart = stat(process.pid).start;
 let child, output, exited = false, stdoutDone = false, stderrDone = false, finishing = false;
-let reason = null, stopAt = 0, originals = [], written = 0, outputFailed = false;
+let reason = null, stopAt = 0, originals = [], written = 0, outputFailed = false, identityLost = false;
 function signalGroup(signal) {
+  if (identityLost) return;
   const list = members();
   if (!list.length) return;
   if (!owned(list) || !list.some(p => originals.some(old => old.pid === p.pid && old.start === p.start))) {
+    identityLost = true;
     meta.error = "进程组身份发生变化，未向未知进程发送信号";
-    save(); return;
+    save();
+    if (child && exited) {
+      stdoutDone = stderrDone = true;
+      if (child.stdout) child.stdout.destroy();
+      if (child.stderr) child.stderr.destroy();
+      void finish();
+    }
+    return;
   }
   try { process.kill(-meta.pid, signal); }
   catch (error) { if (error.code !== "ESRCH") { meta.error = error.message; save(); } }
@@ -52,13 +61,14 @@ function stop(why) {
   meta.stopReason = why; save(); signalGroup("SIGTERM");
 }
 async function finish() {
-  if (finishing || !exited || !stdoutDone || !stderrDone || members().length) return;
+  if (finishing || !exited || (!identityLost && (!stdoutDone || !stderrDone || members().length))) return;
   finishing = true; clearInterval(tick);
   if (output && !outputFailed) await new Promise(resolve => {
     output.once("error", resolve); output.end(resolve);
   });
   meta.endedAt = Date.now();
-  meta.state = reason === "timeout" ? "timed_out" : reason === "log_limit" ? "log_limit"
+  meta.state = identityLost ? "error"
+    : reason === "timeout" ? "timed_out" : reason === "log_limit" ? "log_limit"
     : reason === "capture_error" ? "error" : reason ? "stopped"
     : meta.exitCode === 0 ? "completed" : "failed";
   save();
@@ -92,6 +102,7 @@ try {
   meta.pid = child.pid || null;
   meta.start = meta.pid ? (stat(meta.pid) || {}).start || null : null;
   meta.state = "running"; save();
+  if (fs.existsSync(path.join(dir, "stop"))) stop("user");
   child.stdout.on("data", capture); child.stderr.on("data", capture);
   child.stdout.on("end", () => { stdoutDone = true; void finish(); });
   child.stderr.on("end", () => { stderrDone = true; void finish(); });

@@ -16,6 +16,7 @@ export default function contribute(client: PluginClientContext) {
   const removeStartTransformer = client.addTimelineTransformer({ id: "background-task-start", query: { itemType: "tool_call" }, transform: ({ item }) => transformTaskStart(item) });
   let disposed = false;
   const states = new Map<string, TaskListState>();
+  const activeAgents = new Set<string>();
   const pills = new Map<string, PluginButtonRegistration>();
   const listeners = new Set<() => void>();
   const agents = new Map<string, { id: string; workspaceId?: string; provider: string; archivedAt?: string | null }>();
@@ -27,7 +28,7 @@ export default function contribute(client: PluginClientContext) {
     const state = states.get(agentId);
     const agent = agents.get(agentId);
     const pill = pills.get(agentId);
-    if (state && agent?.workspaceId && state.managedTasks.length > 0) {
+    if (state && agent?.workspaceId && !agent.archivedAt && state.managedTasks.length > 0) {
       const { label } = taskPillPresentation(state.managedTasks, !!state.error);
       const presentation = { label };
       if (pill) pill.update(presentation);
@@ -42,9 +43,12 @@ export default function contribute(client: PluginClientContext) {
     const request = (async () => {
       try {
         const managed = await client.rpc(listManagedTasks, { agentId });
-        if (!disposed && states.has(agentId)) states.set(agentId, { managedTasks: managed.tasks, retentionDays: managed.retentionDays, supported: managed.supported, error: null, loading: false });
+        if (!disposed) states.set(agentId, { managedTasks: managed.tasks, retentionDays: managed.retentionDays, supported: managed.supported, error: null, loading: false });
       } catch (error) {
-        if (!disposed && states.has(agentId)) states.set(agentId, { ...states.get(agentId)!, loading: false, error: String(error) });
+        if (!disposed) {
+          const previous = states.get(agentId);
+          states.set(agentId, { managedTasks: previous?.managedTasks ?? [], retentionDays: previous?.retentionDays, supported: previous?.supported ?? true, loading: false, error: String(error) });
+        }
       } finally { pending.delete(agentId); if (!disposed) publish(agentId); }
     })();
     pending.set(agentId, request);
@@ -126,15 +130,16 @@ export default function contribute(client: PluginClientContext) {
 
   function reconcile() {
     if (disposed) return;
-    for (const [id] of states) {
+    for (const id of [...activeAgents]) {
       const agent = agents.get(id);
       if (!agent?.workspaceId || !isSupportedProvider(agent.provider) || agent.archivedAt) {
-        pills.get(id)?.remove(); pills.delete(id); states.delete(id); selectedTasks.delete(id);
+        pills.get(id)?.remove(); pills.delete(id); activeAgents.delete(id); selectedTasks.delete(id);
       }
     }
     for (const agent of agents.values()) {
-      if (!agent.workspaceId || !isSupportedProvider(agent.provider) || agent.archivedAt || states.has(agent.id)) continue;
-      states.set(agent.id, { managedTasks: [], error: null, supported: true, loading: true });
+      if (!agent.workspaceId || !isSupportedProvider(agent.provider) || agent.archivedAt || activeAgents.has(agent.id)) continue;
+      activeAgents.add(agent.id);
+      if (!states.has(agent.id)) states.set(agent.id, { managedTasks: [], error: null, supported: true, loading: true });
       void refresh(agent.id);
     }
   }
@@ -151,6 +156,6 @@ export default function contribute(client: PluginClientContext) {
     } });
     return () => { unsubscribe(); void result.subscription.release(); };
   }).catch((error) => console.error("Background task subscription failed", error));
-  const timer = setInterval(() => { for (const id of states.keys()) void refresh(id); }, 2000);
+  const timer = setInterval(() => { for (const id of activeAgents) void refresh(id); }, 2000);
   return async () => { disposed = true; clearInterval(timer); removeLog(); removeStartTransformer(); removeStartRenderer(); removeNoticeTransformer(); removeNoticeRenderer(); for (const pill of pills.values()) pill.remove(); (await subscription)?.(); listeners.clear(); };
 }

@@ -235,3 +235,23 @@ test("a cancellation during startup suppresses the wake even before the turn hoo
   assert.equal((await f.store.get(f.owner.id, task.id)).notificationStatus, "cancelled");
   await unregister();
 });
+
+test("missing agents back off instead of polling on every flush", async t => {
+  const f = await fixture(t);
+  let refreshes = 0;
+  const missingPaseo = {
+    agents: {
+      ref: () => ({
+        refresh: async () => { refreshes++; },
+        current: () => null,
+        send: async () => {},
+      }),
+    },
+  } as unknown as PluginHandlerContext["paseo"];
+  const task = await f.store.start(f.owner, { command: "true" });
+  await finished(f.store, f.owner.id, task.id);
+  f.notifier.connect(missingPaseo);
+  await f.notifier.flush();
+  await f.notifier.flush();
+  assert.equal(refreshes, 1, "missing agent should back off before refreshing again");
+});

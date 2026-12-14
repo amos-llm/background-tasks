@@ -5,6 +5,7 @@ export const mcpStdioSource = String.raw`
 "use strict";
 const net = require("node:net");
 const readline = require("node:readline");
+const { StringDecoder } = require("node:string_decoder");
 
 const socketPath = process.env.PASEO_BACKGROUND_TASKS_SOCKET || "";
 const token = process.env.PASEO_BACKGROUND_TASKS_TOKEN || "";
@@ -29,6 +30,7 @@ function callBridgeOnce(payload, requestId) {
     const socket = net.createConnection(socketPath);
     if (requestId !== undefined) inflight.set(requestId, socket);
     let buffer = "";
+    const decoder = new StringDecoder("utf8");
     let settled = false;
     const finish = (error, value) => {
       if (settled) return;
@@ -41,7 +43,7 @@ function callBridgeOnce(payload, requestId) {
       socket.write(JSON.stringify(payload) + "\n");
     });
     socket.on("data", chunk => {
-      buffer += chunk.toString("utf8");
+      buffer += decoder.write(chunk);
       const newline = buffer.indexOf("\n");
       if (newline === -1) return;
       try { finish(null, JSON.parse(buffer.slice(0, newline))); }

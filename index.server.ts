@@ -36,7 +36,13 @@ export default function contribute(server: PluginServerContext) {
   });
   const tokens = new Map<string, { agentId: string; pid: number; start: string; toolId: string; seen: number }>();
   const timers = new Set<ReturnType<typeof setTimeout>>();
-  const ticks = process.platform === "linux" ? Number(execFileSync("getconf", ["CLK_TCK"], { encoding: "utf8" }).trim()) : 100;
+  let ticks = 100;
+  if (process.platform === "linux") {
+    try {
+      const parsed = Number(execFileSync("getconf", ["CLK_TCK"], { encoding: "utf8" }).trim());
+      if (Number.isFinite(parsed) && parsed > 0) ticks = parsed;
+    } catch { /* Fallback to standard 100 Hz on minimal Linux environments. */ }
+  }
   let cached: { at: number; value: ReturnType<typeof snapshot> } | undefined;
   function cachedSnapshot() {
     if (!cached || Date.now() - cached.at > 1000) {

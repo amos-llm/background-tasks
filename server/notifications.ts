@@ -61,8 +61,13 @@ export class TaskCompletionNotifier {
         const agent = paseo.agents.ref(agentId);
         await agent.refresh();
         const current = agent.current();
-        if (current?.archivedAt) { await this.store.cancelNotifications(agentId); continue; }
-        if (!current || !isSupportedProvider(current.provider) || current.status !== "idle" || current.activeTurn || current.pendingPermissions?.length) continue;
+        if (current?.archivedAt) { await this.store.cancelNotifications(agentId); this.retries.delete(agentId); continue; }
+        if (!current) {
+          const attempts = Math.min((this.retries.get(agentId)?.attempts ?? 0) + 1, 6);
+          this.retries.set(agentId, { attempts, after: Date.now() + Math.min(60000, 1000 * 2 ** (attempts - 1)) });
+          continue;
+        }
+        if (!isSupportedProvider(current.provider) || current.status !== "idle" || current.activeTurn || current.pendingPermissions?.length) continue;
         const events: { eventId: string; taskId: string }[] = [];
         for (const { task } of completions) {
           const current = await this.store.get(agentId, task.id);

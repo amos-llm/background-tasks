@@ -3,6 +3,7 @@ import { chmod, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/pro
 import { createServer, type Server, type Socket } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import type { AgentToolDefinition, PluginHandlerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import { isSupportedProvider } from "../shared/managed";
@@ -120,7 +121,7 @@ export class AntigravityMcpBridge {
     this.socketIno = (await stat(this.socketPath)).ino;
     server.unref();
     this.server = server;
-    if (this.closed) await this.close();
+    if (this.closed) await this.closeServer();
   }
 
   private async ensureSecret(): Promise<string> {
@@ -215,6 +216,7 @@ export class AntigravityMcpBridge {
 
   private handleConnection(socket: Socket) {
     let buffer = "";
+    const decoder = new StringDecoder("utf8");
     let handled = false;
     const controller = new AbortController();
     socket.on("close", () => controller.abort());
@@ -225,7 +227,7 @@ export class AntigravityMcpBridge {
     };
     socket.on("data", chunk => {
       if (handled) return;
-      buffer += chunk.toString("utf8");
+      buffer += decoder.write(chunk);
       if (Buffer.byteLength(buffer) > MAX_REQUEST_BYTES) {
         handled = true;
         reply({ ok: false, error: "请求超出大小限制" });
@@ -261,9 +263,7 @@ export class AntigravityMcpBridge {
     return { ok: true, structuredContent: result.structuredContent };
   }
 
-  async close(): Promise<void> {
-    this.closed = true;
-    await this.starting?.catch(() => {});
+  private async closeServer(): Promise<void> {
     const server = this.server;
     this.server = undefined;
     const ino = this.socketIno;
@@ -276,5 +276,11 @@ export class AntigravityMcpBridge {
         if ((await stat(this.socketPath)).ino === ino) await rm(this.socketPath, { force: true });
       } catch { /* Already removed or replaced by a newer instance. */ }
     }
+  }
+
+  async close(): Promise<void> {
+    this.closed = true;
+    await this.starting?.catch(() => {});
+    await this.closeServer();
   }
 }

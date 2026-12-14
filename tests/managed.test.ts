@@ -298,6 +298,7 @@ test("the same attached tool definitions execute for Pi, Codex and Antigravity a
 
 test("display formatting and bounded windows preserve saved log data", () => {
   assert.equal(plainLog("\x1b[31mred\x1b[0m\r\n10%\r20%\n\x1b]0;title\x07hello"), "red\n20%\nhello");
+  assert.equal(plainLog("Progress: 100%\r"), "Progress: 100%");
   const task = { state: "completed" } as ManagedTask;
   const first = { text: "first", start: 0, end: LOG_WINDOW_BYTES, totalBytes: LOG_WINDOW_BYTES + 10, hasEarlier: false, task };
   const window = mergeLogPage(null, first, "replace");
@@ -308,4 +309,46 @@ test("display formatting and bounded windows preserve saved log data", () => {
   const polled = mergeLogPage(next, { ...second, text: "", start: second.end, end: second.end }, "after");
   assert.equal(polled.pages.length, 1);
   assert.equal(polled.pages, next.pages, "status-only polls should not rebuild a multi-megabyte log display");
+});
+
+test("corrupted task.json does not break listing or starting other tasks", async t => {
+  const { store, owner, root } = await fixture(t);
+  const corruptId = randomUUID();
+  const corruptDir = directory(root, owner.id, corruptId);
+  await (await import("node:fs/promises")).mkdir(corruptDir, { recursive: true });
+  await writeFile(join(corruptDir, "task.json"), "{truncated");
+  const task = await store.start(owner, { command: "true" });
+  await finished(store, owner.id, task.id);
+  const listed = await store.list(owner.id);
+  assert.deepEqual(listed.map(item => item.id), [task.id]);
+});
+
+test("stop() on a starting task before runnerPid is recorded writes the stop file", async t => {
+  const { store, owner, root } = await fixture(t);
+  const id = randomUUID();
+  const dir = directory(root, owner.id, id);
+  await (await import("node:fs/promises")).mkdir(dir, { recursive: true });
+  await writeFile(join(dir, "task.json"), JSON.stringify({
+    id, agentId: owner.id, provider: owner.provider, command: "sleep 60", cwd: owner.cwd,
+    notifyOnExit: true, state: "starting", createdAt: Date.now(), endedAt: null,
+    pid: null, start: null, runnerPid: null, runnerStart: null, exitCode: null, exitSignal: null,
+    maxLogBytes: 1024, timeoutSeconds: 60, logTruncated: false, error: null, stopReason: null,
+  }));
+  assert.equal(await store.stop(owner.id, id), true);
+  assert.equal((await readFile(join(dir, "stop"), "utf8")).trim(), "stop");
+});
+
+test("tail() keeps before cursor within bounds on invalid UTF-8 and avoids rescanning filtered pages", async t => {
+  const { store, owner } = await fixture(t);
+  const task = await store.start(owner, {
+    command: node("process.stdout.write(Buffer.concat([Buffer.from('first\\n'), Buffer.alloc(40, 0xff), Buffer.from('\\nMATCH-END\\n')]))"),
+  });
+  await finished(store, owner.id, task.id);
+  const filtered = await store.tail(owner.id, task.id, { filter: "MATCH-END" });
+  assert.equal(filtered.text, "MATCH-END");
+  assert.equal(filtered.before, filtered.scannedStart);
+  const page = await store.tail(owner.id, task.id, { tailLines: 1 });
+  assert.ok(page.before <= page.scannedEnd);
+  const older = await store.tail(owner.id, task.id, { before: page.before });
+  assert.ok(older.text.includes("first"));
 });

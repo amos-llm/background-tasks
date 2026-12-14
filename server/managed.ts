@@ -89,7 +89,9 @@ export class ManagedTaskStore {
         try {
           const entry = recordSchema.parse(JSON.parse(await readFile(join(this.root, key, id, "task.json"), "utf8")));
           if (entry.id === id && agentKey(entry.agentId) === key && (!agentId || entry.agentId === agentId)) records.push(entry);
-        } catch (error) { if (!missing(error)) throw new Error(`任务记录损坏 (${id}): ${String(error)}`); }
+        } catch (error) {
+          if (!missing(error)) console.error(`任务记录损坏，已跳过 (${id}):`, error);
+        }
       }
     }
     return records;
@@ -199,7 +201,10 @@ export class ManagedTaskStore {
       maxLogBytes: this.maxLogBytes, timeoutSeconds: input.timeoutSeconds ?? this.defaultTimeoutSeconds,
       logTruncated: false, error: null, stopReason: null,
     };
-    await writeFile(join(dir, "task.json"), JSON.stringify(record), { mode: 0o600, flag: "wx" });
+    const recordTemp = join(dir, `.task-${randomUUID()}.tmp`);
+    await writeFile(recordTemp, JSON.stringify(record), { mode: 0o600, flag: "wx" });
+    try { await rename(recordTemp, join(dir, "task.json")); }
+    catch (error) { await rm(recordTemp, { force: true }); throw error; }
     // Versioned runner filenames let active jobs survive installing a newer plugin bundle.
     const hash = createHash("sha256").update(runnerSource).digest("hex").slice(0, 16);
     const runnerPath = join(this.root, `runner-${hash}.cjs`);
@@ -234,7 +239,8 @@ export class ManagedTaskStore {
     await this.settleNotification(agentId, id, "cancelled");
     if (!isActiveTask(record) && record.state !== "unknown") return false;
     const runner = record.runnerPid ? await readProcess(record.runnerPid) : null;
-    if (runner && runner.start === record.runnerStart && runner.managedTaskId === id && runner.agentId === agentId && runner.state !== "Z" && runner.state !== "X") {
+    if ((runner && runner.start === record.runnerStart && runner.managedTaskId === id && runner.agentId === agentId && runner.state !== "Z" && runner.state !== "X")
+      || (record.state === "starting" && !record.runnerPid)) {
       await writeFile(join(this.directory(agentId, id), "stop"), "stop\n", { mode: 0o600 });
       return true;
     }
@@ -300,7 +306,10 @@ export class ManagedTaskStore {
     let offset = Math.max(0, bytes.length - 16384);
     while (offset < bytes.length && (bytes[offset] & 0xc0) === 0x80) offset++;
     const text = bytes.subarray(offset).toString("utf8");
-    const before = selected.length ? selected[0].start + offset : page.start;
+    const rawBefore = !selected.length || (options.filter && selected.length === entries.length && offset === 0)
+      ? page.start
+      : selected[0].start + offset;
+    const before = Math.min(page.end, Math.max(page.start, rawBefore));
     return { task: page.task, text, before, hasEarlier: before > 0,
       scannedStart: page.start, scannedEnd: page.end, scannedBytes: page.end - page.start,
       displayTruncated: bytes.length > 16384 || selected.length < entries.length,
