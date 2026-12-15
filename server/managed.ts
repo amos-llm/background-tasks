@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
-import { isActiveTask, isSupportedProvider, managedTaskSchema, taskIdSchema, type LogPage, type ManagedTask, type taskStartInput } from "../shared/managed";
+import { isActiveTask, isSupportedProvider, managedTaskSchema, taskIdSchema, taskStartInput, type LogPage, type ManagedTask } from "../shared/managed";
 import { readProcess, snapshot } from "./processes";
 import { runnerSource } from "./runner";
 import { assertUnfilteredTaskCommand } from "./command-policy";
@@ -22,11 +22,11 @@ export interface TaskOwner { id: string; provider: string; cwd: string }
 type StartOptions = z.input<typeof taskStartInput>;
 export interface TaskCompletion { agentId: string; task: ManagedTask }
 export interface StoreOptions {
-  root?: string; maxLogBytes?: number; totalLogBytes?: number; retentionDays?: number; maxConcurrent?: number; defaultTimeoutSeconds?: number;
+  root?: string; maxLogBytes?: number; totalLogBytes?: number; retentionDays?: number; maxConcurrent?: number;
 }
-function configured(name: string, fallback: number, maximum = Number.MAX_SAFE_INTEGER) {
+function configured(name: string, fallback: number) {
   const value = Number(process.env[name]);
-  return Number.isSafeInteger(value) && value > 0 && value <= maximum ? value : fallback;
+  return Number.isSafeInteger(value) && value > 0 ? value : fallback;
 }
 function missing(error: unknown) { return (error as NodeJS.ErrnoException).code === "ENOENT"; }
 function agentKey(agentId: string) { return createHash("sha256").update(agentId).digest("hex"); }
@@ -49,7 +49,6 @@ export class ManagedTaskStore {
   private readonly maxLogBytes: number;
   private readonly totalLogBytes: number;
   private readonly maxConcurrent: number;
-  private readonly defaultTimeoutSeconds: number;
   private queue: Promise<unknown> = Promise.resolve();
   private cleanedAt = 0;
 
@@ -59,7 +58,6 @@ export class ManagedTaskStore {
     this.totalLogBytes = options.totalLogBytes ?? configured("BACKGROUND_TASKS_TOTAL_LOG_BYTES", 1024 * 1024 * 1024);
     this.retentionDays = options.retentionDays ?? configured("BACKGROUND_TASKS_RETENTION_DAYS", 7);
     this.maxConcurrent = options.maxConcurrent ?? configured("BACKGROUND_TASKS_MAX_CONCURRENT", 8);
-    this.defaultTimeoutSeconds = z.number().int().min(1).max(604800).parse(options.defaultTimeoutSeconds ?? configured("BACKGROUND_TASKS_DEFAULT_TIMEOUT_SECONDS", 3600, 604800));
   }
   private directory(agentId: string, id: string) {
     taskIdSchema.parse(id);
@@ -178,6 +176,7 @@ export class ManagedTaskStore {
     if (process.platform !== "linux") throw new Error("受管后台任务需要 Linux 主机");
     if (!isSupportedProvider(owner.provider)) throw new Error("仅支持 Codex、Pi 和 Antigravity 会话");
     assertUnfilteredTaskCommand(input.command);
+    const timeoutSeconds = taskStartInput.shape.timeoutSeconds.parse(input.timeoutSeconds);
     const cwd = await realpath(resolve(owner.cwd, input.cwd ?? "."));
     if (!(await stat(cwd)).isDirectory()) throw new Error("工作目录不存在");
     await mkdir(this.root, { recursive: true, mode: 0o700 });
@@ -198,7 +197,7 @@ export class ManagedTaskStore {
       label: input.label, instruction: input.instruction, notifyOnExit: input.notifyOnExit ?? true,
       state: "starting", createdAt: Date.now(), endedAt: null, pid: null, start: null,
       runnerPid: null, runnerStart: null, exitCode: null, exitSignal: null,
-      maxLogBytes: this.maxLogBytes, timeoutSeconds: input.timeoutSeconds ?? this.defaultTimeoutSeconds,
+      maxLogBytes: this.maxLogBytes, timeoutSeconds,
       logTruncated: false, error: null, stopReason: null,
     };
     const recordTemp = join(dir, `.task-${randomUUID()}.tmp`);

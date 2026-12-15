@@ -116,7 +116,7 @@ test("Antigravity stdio MCP bridge exposes tools, executes tasks, isolates agent
   assert.equal(initStandalone.result.protocolVersion, "2025-11-25");
   standalone.notify("notifications/initialized");
   assert.deepEqual((await standalone.request("tools/list")).result.tools, []);
-  const standaloneCall = await standalone.request("tools/call", { name: "task_start", arguments: { command: "true" } });
+  const standaloneCall = await standalone.request("tools/call", { name: "task_start", arguments: { command: "true", timeoutSeconds: 60 } });
   assert.equal(standaloneCall.result.isError, true);
 
   // Authenticated Antigravity session inside Paseo executes all 5 tools.
@@ -131,17 +131,21 @@ test("Antigravity stdio MCP bridge exposes tools, executes tasks, isolates agent
   const listed = await client.request("tools/list");
   assert.deepEqual(listed.result.tools.map((tool: any) => tool.name), ["task_start", "task_status", "task_logs", "task_stop", "task_list"]);
   const startSchema = listed.result.tools.find((tool: any) => tool.name === "task_start").inputSchema;
-  assert.deepEqual(startSchema.required, ["command"]);
+  assert.deepEqual(startSchema.required, ["command", "timeoutSeconds"]);
+
+  // Missing timeoutSeconds is rejected cleanly as MCP isError without creating a task.
+  const missingTimeout = await client.request("tools/call", { name: "task_start", arguments: { command: "true" } });
+  assert.equal(missingTimeout.result.isError, true);
 
   // Output-filtering command is rejected cleanly as MCP isError without creating a task.
-  const rejected = await client.request("tools/call", { name: "task_start", arguments: { command: "npm test | tail -20" } });
+  const rejected = await client.request("tools/call", { name: "task_start", arguments: { command: "npm test | tail -20", timeoutSeconds: 60 } });
   assert.equal(rejected.result.isError, true);
   assert.match(rejected.result.content[0].text, /task_logs/);
 
   // Real task_start -> task_status -> task_logs -> task_list -> completion notification.
   const started = await client.request("tools/call", {
     name: "task_start",
-    arguments: { command: "printf 'agy-line-1\\nagy-line-2\\n'; sleep 0.2", label: "Agy 演示", instruction: "继续检查。" },
+    arguments: { command: "printf 'agy-line-1\\nagy-line-2\\n'; sleep 0.2", timeoutSeconds: 60, label: "Agy 演示", instruction: "继续检查。" },
   });
   assert.notEqual(started.result.isError, true);
   const parsedText = JSON.parse(started.result.content[0].text);
@@ -164,7 +168,7 @@ test("Antigravity stdio MCP bridge exposes tools, executes tasks, isolates agent
   assert.equal(taskList.tasks[0].id, taskId);
 
   // Verify task_stop cancels and stops a running task.
-  const longRunning = (await client.request("tools/call", { name: "task_start", arguments: { command: "sleep 60" } })).result.structuredContent.task;
+  const longRunning = (await client.request("tools/call", { name: "task_start", arguments: { command: "sleep 60", timeoutSeconds: 60 } })).result.structuredContent.task;
   const stopped = (await client.request("tools/call", { name: "task_stop", arguments: { taskId: longRunning.id } })).result.structuredContent;
   assert.equal(stopped.stopped, true);
 
@@ -259,7 +263,7 @@ test("Antigravity bridge preserves multi-byte UTF-8 payloads across chunked sock
   const instruction = "检查结果：".repeat(300);
   const started = await client.request("tools/call", {
     name: "task_start",
-    arguments: { command: `node -e "console.log('你好世界'.repeat(3000))"`, label, instruction },
+    arguments: { command: `node -e "console.log('你好世界'.repeat(3000))"`, timeoutSeconds: 60, label, instruction },
   });
   assert.notEqual(started.result.isError, true);
   const taskId = started.result.structuredContent.task.id;

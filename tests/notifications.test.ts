@@ -56,9 +56,9 @@ const events = (message: { text: string }) => (message.text.split("。")[0].matc
 
 test("busy agents queue results; idle delivery includes each result and instruction", async t => {
   const f = await fixture(t);
-  const first = await f.store.start(f.owner, { command: node("for(let i=0;i<300;i++)console.log('line-'+i)"), label: "Tests", instruction: "Inspect failures and continue." });
-  const second = await f.store.start(f.owner, { command: "printf 'failure-marker\\n'; exit 7" });
-  const disabled = await f.store.start(f.owner, { command: "true", notifyOnExit: false });
+  const first = await f.store.start(f.owner, { command: node("for(let i=0;i<300;i++)console.log('line-'+i)"), timeoutSeconds: 60, label: "Tests", instruction: "Inspect failures and continue." });
+  const second = await f.store.start(f.owner, { command: "printf 'failure-marker\\n'; exit 7", timeoutSeconds: 60 });
+  const disabled = await f.store.start(f.owner, { command: "true", timeoutSeconds: 60, notifyOnExit: false });
   await Promise.all([first, second, disabled].map(task => finished(f.store, f.owner.id, task.id)));
   await f.notifier.flush();
   assert.equal(f.sent.length, 0);
@@ -93,9 +93,9 @@ test("completion while the notifier is unloaded is recovered by a new store and 
   const agy = { ...f.owner, id: randomUUID(), provider: "antigravity" };
   f.snapshots.set(other.id, { provider: "pi", status: "running" });
   f.snapshots.set(agy.id, { provider: "antigravity", status: "running" });
-  const task = await f.store.start(f.owner, { command: node("setTimeout(()=>console.log('after-reload'),200)") });
-  const otherTask = await f.store.start(other, { command: "true" });
-  const agyTask = await f.store.start(agy, { command: "true" });
+  const task = await f.store.start(f.owner, { command: node("setTimeout(()=>console.log('after-reload'),200)"), timeoutSeconds: 60 });
+  const otherTask = await f.store.start(other, { command: "true", timeoutSeconds: 60 });
+  const agyTask = await f.store.start(agy, { command: "true", timeoutSeconds: 60 });
   await f.notifier.dispose();
   await Promise.all([finished(f.store, f.owner.id, task.id), finished(f.store, other.id, otherTask.id), finished(f.store, agy.id, agyTask.id)]);
   f.current.status = "idle";
@@ -117,10 +117,10 @@ test("completion while the notifier is unloaded is recovered by a new store and 
 
 test("manual stop cancels both running and already queued completion notifications", async t => {
   const f = await fixture(t);
-  const running = await f.store.start(f.owner, { command: "sleep 30" });
+  const running = await f.store.start(f.owner, { command: "sleep 30", timeoutSeconds: 60 });
   await f.store.stop(f.owner.id, running.id);
   await finished(f.store, f.owner.id, running.id);
-  const done = await f.store.start(f.owner, { command: "true" });
+  const done = await f.store.start(f.owner, { command: "true", timeoutSeconds: 60 });
   await finished(f.store, f.owner.id, done.id);
   assert.equal(await f.store.stop(f.owner.id, done.id), false);
   f.current.status = "idle";
@@ -133,7 +133,7 @@ test("manual stop cancels both running and already queued completion notificatio
 
 test("failed delivery stays pending and retries with the same message ID", async t => {
   const f = await fixture(t);
-  const task = await f.store.start(f.owner, { command: "true" });
+  const task = await f.store.start(f.owner, { command: "true", timeoutSeconds: 60 });
   await finished(f.store, f.owner.id, task.id);
   f.current.status = "idle"; f.failNext();
   await f.notifier.flush();
@@ -148,7 +148,7 @@ test("failed delivery stays pending and retries with the same message ID", async
 
 test("closed or permission-blocked agents are not woken; archiving cancels pending delivery", async t => {
   const f = await fixture(t);
-  const task = await f.store.start(f.owner, { command: "true" });
+  const task = await f.store.start(f.owner, { command: "true", timeoutSeconds: 60 });
   await finished(f.store, f.owner.id, task.id);
   f.current.status = "idle"; f.current.pendingPermissions = [{}];
   await f.notifier.flush(); assert.equal(f.sent.length, 0);
@@ -165,7 +165,7 @@ test("large instructions are delivered intact in bounded batches without includi
   const f = await fixture(t);
   const tasks = [];
   for (let i = 0; i < 8; i++) {
-    const task = await f.store.start(f.owner, { command: node("process.stdout.write(('中文'+String.fromCharCode(1)).repeat(5000))"), instruction: "\u0001".repeat(2000) });
+    const task = await f.store.start(f.owner, { command: node("process.stdout.write(('中文'+String.fromCharCode(1)).repeat(5000))"), timeoutSeconds: 60, instruction: "\u0001".repeat(2000) });
     await finished(f.store, f.owner.id, task.id); tasks.push(task);
   }
   f.current.status = "idle";
@@ -184,7 +184,7 @@ test("large instructions are delivered intact in bounded batches without includi
 
 test("legacy records are not replayed and cancelled turns suppress future completion wakes", async t => {
   const f = await fixture(t);
-  const legacy = await f.store.start(f.owner, { command: "true" });
+  const legacy = await f.store.start(f.owner, { command: "true", timeoutSeconds: 60 });
   await finished(f.store, f.owner.id, legacy.id);
   const recordPath = join(f.root, createHash("sha256").update(f.owner.id).digest("hex"), legacy.id, "task.json");
   const record = JSON.parse(await readFile(recordPath, "utf8")); delete record.notifyOnExit;
@@ -192,7 +192,7 @@ test("legacy records are not replayed and cancelled turns suppress future comple
   f.current.status = "idle"; await f.notifier.flush(); assert.equal(f.sent.length, 0);
   const hooks = new Map<string, any>();
   const unregister = registerTaskTools({ addHook(name: string, handler: any) { hooks.set(name, handler); return () => { hooks.delete(name); }; } } as unknown as PluginServerContext, f.store, f.notifier);
-  const running = await f.store.start(f.owner, { command: node("setTimeout(()=>{},200)") });
+  const running = await f.store.start(f.owner, { command: node("setTimeout(()=>{},200)"), timeoutSeconds: 60 });
   await hooks.get("agent.turn.after")({ agent: f.owner, outcome: { kind: "canceled" } }, { paseo: f.paseo });
   await finished(f.store, f.owner.id, running.id);
   await f.notifier.flush(); assert.equal(f.sent.length, 0);
@@ -209,7 +209,7 @@ test("task_start returns a completed result once without scheduling an additiona
   const attached = await hooks.get("agent.open.before")({ request: { provider: "codex", purpose: "interactive", tools: [] } }, { paseo: f.paseo });
   const tool = attached.tools.find((tool: AgentToolDefinition) => tool.name === "task_start") as AgentToolDefinition;
   f.current.status = "idle";
-  const result = await tool.execute(tool.input.parse({ command: "printf 'already-finished\\n'" }), { agent: { ...f.owner, workspaceId: null, parentAgentId: null, title: null }, paseo: f.paseo, signal: new AbortController().signal });
+  const result = await tool.execute(tool.input.parse({ command: "printf 'already-finished\\n'", timeoutSeconds: 60 }), { agent: { ...f.owner, workspaceId: null, parentAgentId: null, title: null }, paseo: f.paseo, signal: new AbortController().signal });
   assert.equal((result.structuredContent as any).task.notificationStatus, "delivered");
   const modelVisible = result.text ?? JSON.stringify(result.structuredContent);
   assert.ok(modelVisible.includes((result.structuredContent as any).task.id), "MCP text clients must receive the task ID as well as guidance");
@@ -228,7 +228,7 @@ test("a cancellation during startup suppresses the wake even before the turn hoo
   const attached = await hooks.get("agent.open.before")({ request: { provider: "codex", purpose: "interactive", tools: [] } }, { paseo: f.paseo });
   const tool = attached.tools.find((tool: AgentToolDefinition) => tool.name === "task_start") as AgentToolDefinition;
   f.current.status = "idle";
-  const result = await tool.execute(tool.input.parse({ command: node("setTimeout(()=>{},200)") }), { agent: { ...f.owner, workspaceId: null, parentAgentId: null, title: null }, paseo: f.paseo, signal: controller.signal });
+  const result = await tool.execute(tool.input.parse({ command: node("setTimeout(()=>{},200)"), timeoutSeconds: 60 }), { agent: { ...f.owner, workspaceId: null, parentAgentId: null, title: null }, paseo: f.paseo, signal: controller.signal });
   const task = (result.structuredContent as any).task;
   await finished(f.store, f.owner.id, task.id);
   await f.notifier.flush(); assert.equal(f.sent.length, 0);
@@ -248,7 +248,7 @@ test("missing agents back off instead of polling on every flush", async t => {
       }),
     },
   } as unknown as PluginHandlerContext["paseo"];
-  const task = await f.store.start(f.owner, { command: "true" });
+  const task = await f.store.start(f.owner, { command: "true", timeoutSeconds: 60 });
   await finished(f.store, f.owner.id, task.id);
   f.notifier.connect(missingPaseo);
   await f.notifier.flush();

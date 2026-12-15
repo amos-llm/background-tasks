@@ -49,7 +49,7 @@ function directory(root: string, agentId: string, id: string) {
 
 test("full output survives tail/filter queries, UTF-8 pages and a new store instance", async t => {
   const { store, owner, root } = await fixture(t);
-  const task = await store.start(owner, { command: node("for(let i=0;i<3000;i++) console.log('第'+i+'行 '+(i%10===0?'ERROR':'OK')); console.error('stderr-marker');") });
+  const task = await store.start(owner, { command: node("for(let i=0;i<3000;i++) console.log('第'+i+'行 '+(i%10===0?'ERROR':'OK')); console.error('stderr-marker');"), timeoutSeconds: 60 });
   assert.equal((await finished(store, owner.id, task.id)).state, "completed");
   const raw = await readFile(join(directory(root, owner.id, task.id), "output.log"), "utf8");
   assert.equal((await stat(join(directory(root, owner.id, task.id), "output.log"))).mode & 0o777, 0o600);
@@ -92,11 +92,11 @@ test("filtered commands are rejected before execution or task creation; retry ke
   const { store, owner, root } = await fixture(t);
   const marker = join(root, "must-not-exist");
   const rejected = node(`require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'started'); console.log('line');`) + " 2>&1 | tail -1";
-  await assert.rejects(store.start(owner, { command: rejected }), /task_start rejected.*task_logs/);
+  await assert.rejects(store.start(owner, { command: rejected, timeoutSeconds: 60 }), /task_start rejected.*task_logs/);
   await assert.rejects(stat(marker), { code: "ENOENT" });
   assert.deepEqual(await store.list(owner.id), []);
   const command = node("for(let i=0;i<100;i++) console.log('early-'+i); console.error('live-stderr'); setTimeout(()=>console.log('late'),700);");
-  const task = await store.start(owner, { command });
+  const task = await store.start(owner, { command, timeoutSeconds: 60 });
   let live = await store.readLog(owner.id, task.id);
   for (let attempt = 0; attempt < 30 && !live.text.includes('live-stderr'); attempt++) {
     await delay(10); live = await store.readLog(owner.id, task.id);
@@ -117,7 +117,7 @@ test("runner and task outlive the process that started them", async t => {
   const { root, owner, store } = await fixture(t);
   const source = `import {ManagedTaskStore} from ${JSON.stringify(join(process.cwd(), "server/managed.ts"))};
     const store=new ManagedTaskStore({root:${JSON.stringify(root)}});
-    const task=await store.start(${JSON.stringify(owner)}, {command:${JSON.stringify(node("console.log('before'); setTimeout(()=>console.log('after'), 1200);"))}});
+    const task=await store.start(${JSON.stringify(owner)}, {command:${JSON.stringify(node("console.log('before'); setTimeout(()=>console.log('after'), 1200);"))}, timeoutSeconds: 60});
     console.log(task.id);`;
   const launcher = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", source], { stdio: ["ignore", "pipe", "pipe"] });
   const exited = once(launcher, "exit");
@@ -137,7 +137,7 @@ test("group stop kills TERM-resistant descendants even after the shell leader ex
   const { store, owner } = await fixture(t);
   const childSource = "process.on('SIGTERM',()=>{}); console.log(process.pid); setInterval(()=>{},1000);";
   const source = `const {spawn}=require('node:child_process'); spawn(process.execPath,['-e',${JSON.stringify(childSource)}],{stdio:['ignore','inherit','inherit']}); setInterval(()=>{},1000);`;
-  const task = await store.start(owner, { command: node(source) });
+  const task = await store.start(owner, { command: node(source), timeoutSeconds: 60 });
   let pid = 0;
   for (let attempt = 0; attempt < 100; attempt++) {
     pid = Number((await store.readLog(owner.id, task.id)).text.trim());
@@ -158,52 +158,54 @@ test("timeouts, log capacity and launch failures are explicit terminal states", 
   const { store, owner } = await fixture(t, { maxLogBytes: 1024 });
   const timeout = await store.start(owner, { command: "sleep 60", timeoutSeconds: 1 });
   assert.equal((await finished(store, owner.id, timeout.id)).state, "timed_out");
-  const huge = await store.start(owner, { command: node("setInterval(()=>process.stdout.write('x'.repeat(10000)),10)") });
+  const huge = await store.start(owner, { command: node("setInterval(()=>process.stdout.write('x'.repeat(10000)),10)"), timeoutSeconds: 60 });
   const limit = await finished(store, owner.id, huge.id);
   assert.equal(limit.state, "log_limit"); assert.equal(limit.logTruncated, true); assert.equal(limit.logBytes, 1024);
-  const failed = await store.start(owner, { command: "printf 'failed\n' >&2; exit 7" });
+  const failed = await store.start(owner, { command: "printf 'failed\n' >&2; exit 7", timeoutSeconds: 60 });
   const done = await finished(store, owner.id, failed.id);
   assert.equal(done.state, "failed"); assert.equal(done.exitCode, 7);
-  await assert.rejects(store.start(owner, { command: "true", cwd: "/definitely/missing/directory" }));
+  await assert.rejects(store.start(owner, { command: "true", timeoutSeconds: 60, cwd: "/definitely/missing/directory" }));
 });
 
-test("default timeout stops tasks and an explicit timeout overrides it", async t => {
-  const { store, owner, root } = await fixture(t, { defaultTimeoutSeconds: 1 });
-  const timed = await store.start(owner, { command: "sleep 60" });
+test("explicit timeout is required and validated", async t => {
+  const { store, owner, root } = await fixture(t);
+  await assert.rejects(store.start(owner, { command: "true" } as any));
+  await assert.rejects(store.start(owner, { command: "true", timeoutSeconds: 0 }));
+  await assert.rejects(store.start(owner, { command: "true", timeoutSeconds: 604801 }));
+  await assert.rejects(store.start(owner, { command: "true", timeoutSeconds: 1.5 }));
+  assert.deepEqual(await store.list(owner.id), []);
+  const timed = await store.start(owner, { command: "sleep 60", timeoutSeconds: 1 });
   assert.equal((await finished(store, owner.id, timed.id)).state, "timed_out");
   const extended = await store.start(owner, { command: "sleep 2", timeoutSeconds: 4 });
   assert.equal((await finished(store, owner.id, extended.id)).state, "completed");
-  const standard = new ManagedTaskStore({ root });
-  const task = await standard.start(owner, { command: "true" });
-  assert.equal(task.timeoutSeconds, 3600);
-  const record = JSON.parse(await readFile(join(directory(root, owner.id, task.id), "task.json"), "utf8"));
-  assert.equal(record.timeoutSeconds, 3600);
-  await finished(standard, owner.id, task.id);
+  assert.equal(extended.timeoutSeconds, 4);
+  const record = JSON.parse(await readFile(join(directory(root, owner.id, extended.id), "task.json"), "utf8"));
+  assert.equal(record.timeoutSeconds, 4);
 });
 
 test("quota reservations prevent simultaneous starts and release unused capacity after stopping", async t => {
   const { store, owner } = await fixture(t, { maxLogBytes: 1024, totalLogBytes: 1024 });
   const starts = await Promise.allSettled([
-    store.start(owner, { command: "sleep 60" }), store.start(owner, { command: "sleep 60" }),
+    store.start(owner, { command: "sleep 60", timeoutSeconds: 60 }), store.start(owner, { command: "sleep 60", timeoutSeconds: 60 }),
   ]);
   assert.equal(starts.filter(result => result.status === "fulfilled").length, 1);
   const running = starts.find(result => result.status === "fulfilled") as PromiseFulfilledResult<ManagedTask>;
   await store.stop(owner.id, running.value.id); await finished(store, owner.id, running.value.id);
   assert.equal((await store.list(owner.id))[0].state, "stopped", "stopped task records remain available");
-  const next = await store.start(owner, { command: "true" });
+  const next = await store.start(owner, { command: "true", timeoutSeconds: 60 });
   assert.equal((await finished(store, owner.id, next.id)).state, "completed");
 });
 
 test("retention removes only completed tasks, and a killed runner reports unknown", async t => {
   const { store, owner, root } = await fixture(t);
-  const old = await store.start(owner, { command: "true" }); await finished(store, owner.id, old.id);
+  const old = await store.start(owner, { command: "true", timeoutSeconds: 60 }); await finished(store, owner.id, old.id);
   const oldFile = join(directory(root, owner.id, old.id), "task.json");
   const metadata = JSON.parse(await readFile(oldFile, "utf8"));
   metadata.endedAt = Date.now() - 8 * 86400_000;
   await writeFile(oldFile, JSON.stringify(metadata));
   const fresh = new ManagedTaskStore({ root });
   assert.deepEqual(await fresh.list(owner.id), []);
-  const orphan = await store.start(owner, { command: "sleep 60" });
+  const orphan = await store.start(owner, { command: "sleep 60", timeoutSeconds: 60 });
   const orphanFile = join(directory(root, owner.id, orphan.id), "task.json");
   const original = JSON.parse(await readFile(orphanFile, "utf8"));
   process.kill(original.runnerPid, "SIGKILL");
@@ -218,7 +220,7 @@ test("retention removes only completed tasks, and a killed runner reports unknow
 
 test("live UTF-8 fragments wait for complete characters and terminal fragments do not stall cursors", async t => {
   const { store, owner } = await fixture(t);
-  const task = await store.start(owner, { command: node("const b=Buffer.from('中文');process.stdout.write(b.subarray(0,1));setTimeout(()=>process.stdout.write(b.subarray(1)),500);") });
+  const task = await store.start(owner, { command: node("const b=Buffer.from('中文');process.stdout.write(b.subarray(0,1));setTimeout(()=>process.stdout.write(b.subarray(1)),500);"), timeoutSeconds: 60 });
   let partial;
   for (let attempt = 0; attempt < 20; attempt++) {
     partial = await store.readLog(owner.id, task.id, { after: 0 });
@@ -228,11 +230,11 @@ test("live UTF-8 fragments wait for complete characters and terminal fragments d
   assert.equal(partial?.text, ""); assert.equal(partial?.end, 0); assert.equal(partial?.totalBytes, 1);
   await finished(store, owner.id, task.id);
   assert.equal((await store.readLog(owner.id, task.id, { after: 0 })).text, "中文");
-  const broken = await store.start(owner, { command: node("process.stdout.write(Buffer.from([0xe4]));") });
+  const broken = await store.start(owner, { command: node("process.stdout.write(Buffer.from([0xe4]));"), timeoutSeconds: 60 });
   await finished(store, owner.id, broken.id);
   const end = await store.readLog(owner.id, broken.id, { after: 0 });
   assert.equal(end.end, 1); assert.equal(end.totalBytes, 1);
-  const huge = await store.start(owner, { command: node("console.log('中'.repeat(10000))") });
+  const huge = await store.start(owner, { command: node("console.log('中'.repeat(10000))"), timeoutSeconds: 60 });
   await finished(store, owner.id, huge.id);
   const tail = await store.tail(owner.id, huge.id);
   assert.ok(Buffer.byteLength(tail.text) <= 16384);
@@ -279,8 +281,9 @@ test("the same attached tool definitions execute for Pi, Codex and Antigravity a
     const tools = new Map<string, AgentToolDefinition>(attached.tools.map((tool: AgentToolDefinition) => [tool.name, tool]));
     const context = { agent, paseo: { agents: { ref: () => ({ refresh: async () => {}, current: () => ({ provider, status: "running" }) }) } } as any, signal: new AbortController().signal };
     const start = tools.get("task_start")!;
-    await assert.rejects(async () => start.execute(start.input.parse({ command: "npm test | tail -20" }), context), /task_logs/);
-    const result = await start.execute(start.input.parse({ command: "printf 'original output\n'" }), context);
+    assert.throws(() => start.input.parse({ command: "true" }));
+    await assert.rejects(async () => start.execute(start.input.parse({ command: "npm test | tail -20", timeoutSeconds: 60 }), context), /task_logs/);
+    const result = await start.execute(start.input.parse({ command: "printf 'original output\n'", timeoutSeconds: 60 }), context);
     const task = (result.structuredContent as any).task;
     await finished(store, agent.id, task.id);
     const logs = tools.get("task_logs")!;
@@ -317,7 +320,7 @@ test("corrupted task.json does not break listing or starting other tasks", async
   const corruptDir = directory(root, owner.id, corruptId);
   await (await import("node:fs/promises")).mkdir(corruptDir, { recursive: true });
   await writeFile(join(corruptDir, "task.json"), "{truncated");
-  const task = await store.start(owner, { command: "true" });
+  const task = await store.start(owner, { command: "true", timeoutSeconds: 60 });
   await finished(store, owner.id, task.id);
   const listed = await store.list(owner.id);
   assert.deepEqual(listed.map(item => item.id), [task.id]);
@@ -342,6 +345,7 @@ test("tail() keeps before cursor within bounds on invalid UTF-8 and avoids resca
   const { store, owner } = await fixture(t);
   const task = await store.start(owner, {
     command: node("process.stdout.write(Buffer.concat([Buffer.from('first\\n'), Buffer.alloc(40, 0xff), Buffer.from('\\nMATCH-END\\n')]))"),
+    timeoutSeconds: 60,
   });
   await finished(store, owner.id, task.id);
   const filtered = await store.tail(owner.id, task.id, { filter: "MATCH-END" });

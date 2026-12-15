@@ -20,7 +20,7 @@ paseo plugin install git:amos-llm/background-tasks
 
 | 工具 | 参数和行为 |
 | --- | --- |
-| `task_start` | `command`、可选 `cwd` / `timeoutSeconds` / `label` / `instruction` / `notifyOnExit`；后台执行原始命令，返回任务 ID、状态及最后 20 行；默认完成后自动唤醒所属 agent |
+| `task_start` | `command`、`timeoutSeconds`、可选 `cwd` / `label` / `instruction` / `notifyOnExit`；后台执行原始命令，返回任务 ID、状态及最后 20 行；默认完成后自动唤醒所属 agent |
 | `task_status` | `taskId`；读取任务状态、时间、退出码、信号及通知投递状态；不需要为了等待完成而轮询 |
 | `task_logs` | `taskId`、`tailLines`（默认 20）、可选 `filter` / `before`；读取保存日志的末尾或更早页面 |
 | `task_stop` | `taskId`；取消待发完成通知并终止命令进程组，保留日志 |
@@ -39,7 +39,7 @@ paseo plugin install git:amos-llm/background-tasks
 可用 `label` 保存短任务名称、用 `instruction` 指定完成后要做的事，例如：
 
 ```json
-{"command":"npm test","label":"运行测试","instruction":"检查失败项，修复后继续原任务。"}
+{"command":"npm test","timeoutSeconds":600,"label":"运行测试","instruction":"检查失败项，修复后继续原任务。"}
 ```
 
 完成消息包含任务 ID、名称、状态、退出码、退出信号和完整后续指令，每条最多合并 8 个结果，消息较大时自动分批；agent 根据通知继续，需要其他详情时调用 `task_status`，需要输出时调用 `task_logs`。客户端时间线会读取保留中的任务记录，分别展示成功、失败等实际状态和退出码，点击通知可重新打开对应日志；记录删除或过期后显示不可用提示。任务在 `task_start` 返回前已经结束时，直接返回结果并记录已投递，不再额外唤醒。
@@ -66,7 +66,7 @@ paseo plugin install git:amos-llm/background-tasks
 
 终止及超时先发 SIGTERM，3 秒后对身份仍匹配的进程组升级为 SIGKILL。命令 shell 退出但同组子进程仍运行时，任务继续保持运行中。自行清除任务标识、改变身份、脱离进程组的子进程不保证可安全终止。
 
-新任务默认在创建后 3600 秒（1 小时）超时，超时状态为 `timed_out`。可在 `task_start` 中通过 `timeoutSeconds` 为单个任务指定 1 至 604800 秒（7 天）；长期运行的服务和 watcher 也受此限制，应按需延长。默认值可通过下方环境变量调整。已有任务继续使用启动时的配置，不会追溯应用新默认值。
+新任务必须在 `task_start` 中明确通过 `timeoutSeconds` 指定执行时限，范围为 1 至 604800 秒（7 天），不提供默认超时；超时状态为 `timed_out`。长期运行的服务和 watcher 也受此限制，应按需设置合适的时限。已有任务继续使用启动时的配置。
 
 后台任务界面仅查询 `task_start` 登记的任务，不扫描或展示 Codex / Pi / Antigravity 内置 shell、pi-background 等其他工具启动的进程。外部命令不会自动转为受管任务，也无法事后补回完整日志或退出码。
 
@@ -82,7 +82,6 @@ paseo plugin install git:amos-llm/background-tasks
 | `BACKGROUND_TASKS_MAX_LOG_BYTES` | `104857600`（100 MiB） | 单个任务的日志上限 |
 | `BACKGROUND_TASKS_TOTAL_LOG_BYTES` | `1073741824`（1 GiB） | 日志总预算；启动任务时预留该任务的完整额度 |
 | `BACKGROUND_TASKS_MAX_CONCURRENT` | `8` | 当前主机最多同时运行的受管任务数 |
-| `BACKGROUND_TASKS_DEFAULT_TIMEOUT_SECONDS` | `3600` | 未指定超时时的执行时限，范围 1 至 604800 秒 |
 | `BACKGROUND_TASKS_RETENTION_DAYS` | `7` | 已结束任务及日志保留天数 |
 | `BACKGROUND_TASKS_AGY_AUTO_INSTALL` | 启用 | 设为 `0` 可禁用自动写入 Antigravity MCP 插件清单（改为自行用 `agy mcp add` 指向 `$PASEO_HOME/background-tasks/mcp-stdio.cjs`） |
 | `BACKGROUND_TASKS_AGY_PLUGIN_DIR` | `~/.gemini/config/plugins/paseo-background-tasks` | Antigravity MCP 插件清单目录 |
