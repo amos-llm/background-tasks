@@ -4,10 +4,14 @@ import { isActiveTask, isSupportedProvider } from "../shared/managed";
 import { ManagedTaskStore } from "./managed";
 
 type Paseo = PluginHandlerContext["paseo"];
+const FALLBACK_POLL_MS = 30_000;
+
 export class TaskCompletionNotifier {
   private paseo?: Paseo;
   private timer?: ReturnType<typeof setTimeout>;
   private flushing?: Promise<void>;
+  private unwatch?: () => void;
+  private watching = false;
   private disposed = false;
   private readonly held = new Map<string, number>();
   private readonly retries = new Map<string, { attempts: number; after: number }>();
@@ -17,7 +21,23 @@ export class TaskCompletionNotifier {
   connect(paseo: Paseo | undefined) {
     if (this.disposed || !paseo) return;
     this.paseo = paseo;
+    if (!this.watching) {
+      this.watching = true;
+      void this.store.watchEvents(() => this.wake()).then(stop => {
+        if (this.disposed) stop();
+        else this.unwatch = stop;
+      }).catch(this.onError);
+    }
     this.schedule(25);
+  }
+
+  wake() {
+    if (this.disposed || !this.paseo) return;
+    if (this.flushing) {
+      this.schedule(50);
+      return;
+    }
+    void this.flush().finally(() => this.schedule(this.nextDelay()));
   }
 
   // Do not wake an owner before its task_start tool has returned its initial result.
@@ -32,11 +52,21 @@ export class TaskCompletionNotifier {
     };
   }
 
+  private nextDelay() {
+    const now = Date.now();
+    let delay = FALLBACK_POLL_MS;
+    for (const retry of this.retries.values()) {
+      delay = Math.min(delay, Math.max(50, retry.after - now));
+    }
+    return delay;
+  }
+
   private schedule(delay: number) {
-    if (this.disposed || this.timer || !this.paseo) return;
+    if (this.disposed || !this.paseo) return;
+    if (this.timer) clearTimeout(this.timer);
     this.timer = setTimeout(() => {
       this.timer = undefined;
-      void this.flush().finally(() => this.schedule(1000));
+      void this.flush().finally(() => this.schedule(this.nextDelay()));
     }, delay);
     this.timer.unref();
   }
@@ -61,7 +91,12 @@ export class TaskCompletionNotifier {
         const agent = paseo.agents.ref(agentId);
         await agent.refresh();
         const current = agent.current();
-        if (current?.archivedAt) { await this.store.cancelNotifications(agentId); this.retries.delete(agentId); continue; }
+        if (current?.archivedAt) {
+          await this.store.cancelNotifications(agentId);
+          await this.store.stopAll(agentId);
+          this.retries.delete(agentId);
+          continue;
+        }
         if (!current) {
           const attempts = Math.min((this.retries.get(agentId)?.attempts ?? 0) + 1, 6);
           this.retries.set(agentId, { attempts, after: Date.now() + Math.min(60000, 1000 * 2 ** (attempts - 1)) });
@@ -107,11 +142,12 @@ export class TaskCompletionNotifier {
   async dispose() {
     this.disposed = true;
     clearTimeout(this.timer); this.timer = undefined;
+    this.unwatch?.(); this.unwatch = undefined;
     await this.flushing;
   }
 }
 
 function completionMessage(tasks: Awaited<ReturnType<ManagedTaskStore["get"]>>[]) {
   const results = tasks.map(({ id, label, state, exitCode, exitSignal, instruction }) => ({ taskId: id, label: label ?? null, state, exitCode, exitSignal, instruction: instruction ?? null }));
-  return `后台任务已完成：${tasks.map(task => task.id).join(", ")}。请根据以下结果和后续指令继续；需要输出时使用 task_logs，需要其他详情时使用 task_status。\n${JSON.stringify({ results })}`;
+  return `后台任务已完成：${tasks.map(task => task.id).join(", ")}。请根据以下结果和后续指令继续；需要输出或更多详情时使用 task_logs。\n${JSON.stringify({ results })}`;
 }

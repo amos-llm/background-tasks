@@ -8,7 +8,7 @@ export function isSupportedProvider(provider: string | undefined | null): provid
 }
 export const taskIdSchema = z.string().uuid();
 export const managedStateSchema = z.enum([
-  "starting", "running", "completed", "failed", "stopped", "timed_out", "log_limit", "error", "unknown",
+  "starting", "running", "completed", "failed", "stopped", "timed_out", "error", "unknown",
 ]);
 export const managedTaskSchema = z.object({
   id: taskIdSchema, command: z.string(), cwd: z.string(), provider: z.enum(supportedProviders),

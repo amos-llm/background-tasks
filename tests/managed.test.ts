@@ -19,7 +19,7 @@ const node = (source: string) => quote(process.execPath) + " -e " + quote(source
 async function fixture(t: TestContext, options: StoreOptions = {}) {
   const root = await mkdtemp(join(tmpdir(), "background-tasks-test-"));
   const owner: TaskOwner = { id: randomUUID(), provider: "codex", cwd: root };
-  const store = new ManagedTaskStore({ root, maxLogBytes: 4 * 1024 * 1024, totalLogBytes: 16 * 1024 * 1024, ...options });
+  const store = new ManagedTaskStore({ root, ...options });
   const owners = [owner];
   t.after(async () => {
     for (const own of owners) {
@@ -154,13 +154,10 @@ test("group stop kills TERM-resistant descendants even after the shell leader ex
   assert.equal(await store.stop(owner.id, task.id), false);
 });
 
-test("timeouts, log capacity and launch failures are explicit terminal states", async t => {
-  const { store, owner } = await fixture(t, { maxLogBytes: 1024 });
+test("timeouts and launch failures are explicit terminal states", async t => {
+  const { store, owner } = await fixture(t);
   const timeout = await store.start(owner, { command: "sleep 60", timeoutSeconds: 1 });
   assert.equal((await finished(store, owner.id, timeout.id)).state, "timed_out");
-  const huge = await store.start(owner, { command: node("setInterval(()=>process.stdout.write('x'.repeat(10000)),10)"), timeoutSeconds: 60 });
-  const limit = await finished(store, owner.id, huge.id);
-  assert.equal(limit.state, "log_limit"); assert.equal(limit.logTruncated, true); assert.equal(limit.logBytes, 1024);
   const failed = await store.start(owner, { command: "printf 'failed\n' >&2; exit 7", timeoutSeconds: 60 });
   const done = await finished(store, owner.id, failed.id);
   assert.equal(done.state, "failed"); assert.equal(done.exitCode, 7);
@@ -183,8 +180,8 @@ test("explicit timeout is required and validated", async t => {
   assert.equal(record.timeoutSeconds, 4);
 });
 
-test("quota reservations prevent simultaneous starts and release unused capacity after stopping", async t => {
-  const { store, owner } = await fixture(t, { maxLogBytes: 1024, totalLogBytes: 1024 });
+test("concurrency limit prevents simultaneous starts beyond maxConcurrent and releases slots after stopping", async t => {
+  const { store, owner } = await fixture(t, { maxConcurrent: 1 });
   const starts = await Promise.allSettled([
     store.start(owner, { command: "sleep 60", timeoutSeconds: 60 }), store.start(owner, { command: "sleep 60", timeoutSeconds: 60 }),
   ]);
@@ -212,10 +209,20 @@ test("retention removes only completed tasks, and a killed runner reports unknow
   await delay(100);
   original.createdAt = Date.now() - 10000;
   await writeFile(orphanFile, JSON.stringify(original));
-  assert.equal((await fresh.get(owner.id, orphan.id)).state, "unknown");
+  const unknownView = await fresh.get(owner.id, orphan.id);
+  assert.equal(unknownView.state, "unknown");
+  assert.ok(unknownView.endedAt !== null, "unknown state should record endedAt");
+  const persistedUnknown = JSON.parse(await readFile(orphanFile, "utf8"));
+  assert.equal(persistedUnknown.state, "unknown");
+  assert.ok(persistedUnknown.endedAt !== null, "unknown state should be persisted to disk");
   assert.equal(await fresh.stop(owner.id, orphan.id), true);
   await delay(100);
   assert.equal((await fresh.get(owner.id, orphan.id)).id, orphan.id, "recovery stop preserves the task record");
+  // Once an unknown record passes retention, cleanup removes it.
+  persistedUnknown.endedAt = Date.now() - 8 * 86400_000;
+  await writeFile(orphanFile, JSON.stringify(persistedUnknown));
+  const afterRetention = new ManagedTaskStore({ root });
+  assert.deepEqual(await afterRetention.list(owner.id), []);
 });
 
 test("live UTF-8 fragments wait for complete characters and terminal fragments do not stall cursors", async t => {
@@ -261,7 +268,7 @@ test("the same attached tool definitions execute for Pi, Codex and Antigravity a
     assert.equal(guided.env, creation.env);
     assert.equal(guided.config.model, "test-model");
     assert.ok(guided.config.systemPrompt.startsWith(`${existingConfig.systemPrompt}\n\n`));
-    for (const text of ["task_start", "discovery/search", "mcp__paseo__task_start", "task_logs", "task_stop", "task_list", "Short commands", "sandbox", "exit code", "user's live logs", "npm test 2>&1 | tail -50", "Do not bypass rejection"]) {
+    for (const text of ["task_start", "paseo-background-tasks", "task_logs", "timeoutSeconds", "sandbox", "exit code", "notifyOnExit"]) {
       assert.ok(guided.config.systemPrompt.includes(text), text);
     }
     // The daemon persists config.systemPrompt for resume and may pass it to children.
@@ -269,7 +276,7 @@ test("the same attached tool definitions execute for Pi, Codex and Antigravity a
     const fresh = await create({ request: { config: { provider, cwd: owner.cwd } } });
     assert.ok(fresh.config.systemPrompt.startsWith("[Paseo background-tasks]"));
     const attached = await hook({ request });
-    assert.equal(attached.tools.length, 5);
+    assert.equal(attached.tools.length, 4);
     assert.equal(attached.env.EXISTING, "1");
     if (provider === "antigravity") {
       assert.ok(attached.env.PASEO_BACKGROUND_TASKS_SOCKET);
@@ -335,7 +342,7 @@ test("stop() on a starting task before runnerPid is recorded writes the stop fil
     id, agentId: owner.id, provider: owner.provider, command: "sleep 60", cwd: owner.cwd,
     notifyOnExit: true, state: "starting", createdAt: Date.now(), endedAt: null,
     pid: null, start: null, runnerPid: null, runnerStart: null, exitCode: null, exitSignal: null,
-    maxLogBytes: 1024, timeoutSeconds: 60, logTruncated: false, error: null, stopReason: null,
+    timeoutSeconds: 60, logTruncated: false, error: null, stopReason: null,
   }));
   assert.equal(await store.stop(owner.id, id), true);
   assert.equal((await readFile(join(dir, "stop"), "utf8")).trim(), "stop");
@@ -355,4 +362,31 @@ test("tail() keeps before cursor within bounds on invalid UTF-8 and avoids resca
   assert.ok(page.before <= page.scannedEnd);
   const older = await store.tail(owner.id, task.id, { before: page.before });
   assert.ok(older.text.includes("first"));
+});
+
+test("cgroup scope stops descendants that detach into a new session", async t => {
+  const { store, owner, root } = await fixture(t);
+  const task = await store.start(owner, {
+    command: node("const { spawn } = require('node:child_process'); const child = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], { detached: true, stdio: 'ignore' }); child.unref(); console.log(child.pid); setInterval(()=>{},1000);"),
+    timeoutSeconds: 60,
+  });
+  const record = JSON.parse(await readFile(join(directory(root, owner.id, task.id), "task.json"), "utf8"));
+  if (!record.cgroupPath) {
+    await store.stop(owner.id, task.id);
+    await finished(store, owner.id, task.id);
+    t.skip("systemd user scope is unavailable in this environment");
+    return;
+  }
+  let detachedPid = 0;
+  for (let attempt = 0; attempt < 50; attempt++) {
+    const log = (await store.readLog(owner.id, task.id)).text.trim();
+    if (/^\d+$/.test(log)) { detachedPid = Number(log); break; }
+    await delay(20);
+  }
+  assert.ok(detachedPid > 0, "detached descendant pid should be logged");
+  await store.stop(owner.id, task.id);
+  const done = await finished(store, owner.id, task.id);
+  assert.equal(done.state, "stopped");
+  const remaining = await readProcess(detachedPid);
+  assert.ok(!remaining || remaining.state === "Z" || remaining.state === "X", "detached descendant must be stopped inside the cgroup");
 });

@@ -170,7 +170,7 @@ function LogViewer({ agentId, task, theme, readLog, compact, stopping, onStop }:
       <Text style={[styles.meta, { color: colors.foregroundMuted }]}>{query ? `${matches?.length ?? 0} 行匹配 · ` : ""}仅搜索已加载日志，可加载更早内容扩大范围</Text>
     </View>}
     {currentTask.logTruncated && <Text accessibilityRole="alert" style={[styles.meta, { color: colors.statusDanger }]}>
-      日志采集已中断：{currentTask.error ?? "达到容量上限，任务已停止。当前保存的内容不是完整输出。"}
+      日志采集已中断：{currentTask.error ?? "当前保存的内容不是完整输出。"}
     </Text>}
     {!currentTask.logTruncated && currentTask.error && <Text selectable accessibilityRole="alert" style={{ color: colors.statusDanger }}>{currentTask.error}</Text>}
     {error && <View style={styles.errorRow}>

@@ -7,6 +7,7 @@ const path = require("node:path");
 const { spawn } = require("node:child_process");
 const dir = process.argv[2];
 const metaPath = path.join(dir, "task.json");
+const eventsDir = path.resolve(dir, "..", "..", "events");
 const meta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
 function stat(pid) {
   try {
@@ -15,11 +16,41 @@ function stat(pid) {
     return { pid: Number(pid), state: fields[0], group: Number(fields[2]), start: fields[19] };
   } catch { return null; }
 }
+function detectCgroup() {
+  try {
+    const lines = fs.readFileSync("/proc/self/cgroup", "utf8").trim().split("\n");
+    const v2 = lines.find(line => line.startsWith("0::"));
+    if (!v2) return null;
+    const rel = v2.slice(3).trim();
+    if (!rel.endsWith("/paseo-bt-" + meta.id + ".scope")) return null;
+    const full = path.join("/sys/fs/cgroup", rel);
+    if (fs.existsSync(path.join(full, "cgroup.procs"))) return full;
+  } catch {}
+  return null;
+}
 function save() {
   fs.writeFileSync(metaPath + ".next", JSON.stringify(meta), { mode: 0o600 });
   fs.renameSync(metaPath + ".next", metaPath);
 }
+function emitEvent() {
+  try {
+    fs.mkdirSync(eventsDir, { recursive: true, mode: 0o700 });
+    const target = path.join(eventsDir, meta.id);
+    const temp = target + "." + process.pid + ".tmp";
+    fs.writeFileSync(temp, JSON.stringify({ agentId: meta.agentId, taskId: meta.id, state: meta.state, at: Date.now() }), { mode: 0o600 });
+    fs.renameSync(temp, target);
+  } catch {}
+}
 function members() {
+  if (meta.cgroupPath) {
+    try {
+      return fs.readFileSync(path.join(meta.cgroupPath, "cgroup.procs"), "utf8")
+        .trim().split(/\s+/).filter(Boolean).map(Number)
+        .filter(pid => pid && pid !== process.pid)
+        .map(stat)
+        .filter(p => p && p.state !== "Z" && p.state !== "X");
+    } catch { return []; }
+  }
   if (!meta.pid) return [];
   return fs.readdirSync("/proc").filter(name => /^\d+$/.test(name)).map(stat)
     .filter(p => p && p.group === meta.pid && p.state !== "Z" && p.state !== "X");
@@ -34,9 +65,18 @@ function owned(list) {
 }
 meta.runnerPid = process.pid;
 meta.runnerStart = stat(process.pid).start;
+meta.cgroupPath = detectCgroup();
 let child, output, exited = false, stdoutDone = false, stderrDone = false, finishing = false;
-let reason = null, stopAt = 0, originals = [], written = 0, outputFailed = false, identityLost = false;
+let reason = null, stopAt = 0, originals = [], outputFailed = false, identityLost = false;
 function signalGroup(signal) {
+  if (meta.cgroupPath) {
+    const list = members();
+    for (const p of list) {
+      try { process.kill(p.pid, signal); }
+      catch (error) { if (error.code !== "ESRCH") { meta.error = error.message; save(); } }
+    }
+    return;
+  }
   if (identityLost) return;
   const list = members();
   if (!list.length) return;
@@ -68,22 +108,16 @@ async function finish() {
   });
   meta.endedAt = Date.now();
   meta.state = identityLost ? "error"
-    : reason === "timeout" ? "timed_out" : reason === "log_limit" ? "log_limit"
+    : reason === "timeout" ? "timed_out"
     : reason === "capture_error" ? "error" : reason ? "stopped"
     : meta.exitCode === 0 ? "completed" : "failed";
   save();
+  emitEvent();
 }
 function capture(chunk) {
-  if (outputFailed || meta.logTruncated) return;
-  const remaining = Math.max(0, meta.maxLogBytes - written);
-  const data = chunk.subarray(0, remaining);
-  written += data.length;
-  if (data.length && !output.write(data)) {
+  if (outputFailed) return;
+  if (chunk.length && !output.write(chunk)) {
     child.stdout.pause(); child.stderr.pause();
-  }
-  if (data.length !== chunk.length) {
-    meta.logTruncated = true;
-    stop("log_limit");
   }
 }
 let tick;
@@ -125,7 +159,7 @@ try {
   process.on("SIGTERM", () => stop("user"));
   process.on("SIGINT", () => stop("user"));
 } catch (error) {
-  meta.error = error.message; meta.state = "error"; meta.endedAt = Date.now(); save();
+  meta.error = error.message; meta.state = "error"; meta.endedAt = Date.now(); save(); emitEvent();
   if (child) stop("capture_error");
   else { if (output) output.end(); process.exitCode = 1; }
 }

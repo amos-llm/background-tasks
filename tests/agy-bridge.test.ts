@@ -52,7 +52,7 @@ test("Antigravity stdio MCP bridge exposes tools, executes tasks, isolates agent
   const agyPluginDir = join(root, "gemini-plugins", "paseo-background-tasks");
   const agyMcpConfigPath = join(root, "gemini-mcp.json");
   const workdir = join(root, "work");
-  const store = new ManagedTaskStore({ root: join(root, "state"), maxLogBytes: 512 * 1024, totalLogBytes: 4 * 1024 * 1024 });
+  const store = new ManagedTaskStore({ root: join(root, "state") });
   const agentId = randomUUID();
   const otherAgentId = randomUUID();
   const snapshots = new Map<string, any>([
@@ -102,8 +102,8 @@ test("Antigravity stdio MCP bridge exposes tools, executes tasks, isolates agent
   const pluginManifest = JSON.parse(await readFile(join(agyPluginDir, "plugin.json"), "utf8"));
   assert.equal(pluginManifest.name, "paseo-background-tasks");
   const mcpConfig = JSON.parse(await readFile(join(agyPluginDir, "mcp_config.json"), "utf8"));
-  assert.equal(mcpConfig.mcpServers.paseo.command, process.execPath);
-  const stdioScript = mcpConfig.mcpServers.paseo.args[0];
+  assert.equal(mcpConfig.mcpServers["paseo-background-tasks"].command, process.execPath);
+  const stdioScript = mcpConfig.mcpServers["paseo-background-tasks"].args[0];
   assert.equal(stdioScript, join(store.root, "mcp-stdio.cjs"));
 
   // Standalone agy (outside Paseo) sees zero tools and no errors.
@@ -119,7 +119,7 @@ test("Antigravity stdio MCP bridge exposes tools, executes tasks, isolates agent
   const standaloneCall = await standalone.request("tools/call", { name: "task_start", arguments: { command: "true", timeoutSeconds: 60 } });
   assert.equal(standaloneCall.result.isError, true);
 
-  // Authenticated Antigravity session inside Paseo executes all 5 tools.
+  // Authenticated Antigravity session inside Paseo executes all 4 tools.
   const client = startMcpClient(stdioScript, {
     PASEO_BACKGROUND_TASKS_SOCKET: opened.env.PASEO_BACKGROUND_TASKS_SOCKET,
     PASEO_BACKGROUND_TASKS_TOKEN: opened.env.PASEO_BACKGROUND_TASKS_TOKEN,
@@ -129,7 +129,7 @@ test("Antigravity stdio MCP bridge exposes tools, executes tasks, isolates agent
   await client.request("initialize", { protocolVersion: "2025-11-25" });
   client.notify("notifications/initialized");
   const listed = await client.request("tools/list");
-  assert.deepEqual(listed.result.tools.map((tool: any) => tool.name), ["task_start", "task_status", "task_logs", "task_stop", "task_list"]);
+  assert.deepEqual(listed.result.tools.map((tool: any) => tool.name), ["task_start", "task_logs", "task_stop", "task_list"]);
   const startSchema = listed.result.tools.find((tool: any) => tool.name === "task_start").inputSchema;
   assert.deepEqual(startSchema.required, ["command", "timeoutSeconds"]);
 
@@ -153,10 +153,10 @@ test("Antigravity stdio MCP bridge exposes tools, executes tasks, isolates agent
   assert.equal(parsedText.task.id, started.result.structuredContent.task.id);
   const taskId = parsedText.task.id;
 
-  // Wait for completion and verify task_status, task_logs, task_list, and completion notification.
+  // Wait for completion and verify task_logs, task_list, and completion notification.
   let status;
   for (let attempt = 0; attempt < 100; attempt++) {
-    status = (await client.request("tools/call", { name: "task_status", arguments: { taskId } })).result.structuredContent;
+    status = (await client.request("tools/call", { name: "task_logs", arguments: { taskId } })).result.structuredContent.task;
     if (!isActiveTask(status)) break;
     await delay(25);
   }
@@ -167,10 +167,15 @@ test("Antigravity stdio MCP bridge exposes tools, executes tasks, isolates agent
   assert.equal(taskList.total, 1);
   assert.equal(taskList.tasks[0].id, taskId);
 
-  // Verify task_stop cancels and stops a running task.
+  // Verify task_stop cancels and stops a running task, and deleteLogs removes records/logs.
   const longRunning = (await client.request("tools/call", { name: "task_start", arguments: { command: "sleep 60", timeoutSeconds: 60 } })).result.structuredContent.task;
   const stopped = (await client.request("tools/call", { name: "task_stop", arguments: { taskId: longRunning.id } })).result.structuredContent;
   assert.equal(stopped.stopped, true);
+  assert.equal(stopped.deleted, false);
+  const deleted = (await client.request("tools/call", { name: "task_stop", arguments: { taskId: longRunning.id, deleteLogs: true } })).result.structuredContent;
+  assert.equal(deleted.deleted, true);
+  const afterDelete = (await client.request("tools/call", { name: "task_list", arguments: {} })).result.structuredContent;
+  assert.equal(afterDelete.total, 1);
 
   // Verify completion notification wakes idle Antigravity agent for the first task only.
   snapshots.get(agentId).status = "idle";
@@ -233,7 +238,7 @@ test("Antigravity bridge preserves multi-byte UTF-8 payloads across chunked sock
   const root = await mkdtemp(join(tmpdir(), "bg-agy-utf8-"));
   const workdir = join(root, "work");
   await (await import("node:fs/promises")).mkdir(workdir, { recursive: true });
-  const store = new ManagedTaskStore({ root: join(root, "state"), maxLogBytes: 512 * 1024, totalLogBytes: 4 * 1024 * 1024 });
+  const store = new ManagedTaskStore({ root: join(root, "state") });
   const agentId = randomUUID();
   const paseo = {
     agents: {
@@ -268,7 +273,7 @@ test("Antigravity bridge preserves multi-byte UTF-8 payloads across chunked sock
   assert.notEqual(started.result.isError, true);
   const taskId = started.result.structuredContent.task.id;
   for (let i = 0; i < 100; i++) {
-    const st = (await client.request("tools/call", { name: "task_status", arguments: { taskId } })).result.structuredContent;
+    const st = (await client.request("tools/call", { name: "task_logs", arguments: { taskId } })).result.structuredContent.task;
     if (!isActiveTask(st)) break;
     await delay(25);
   }

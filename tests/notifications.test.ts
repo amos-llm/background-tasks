@@ -23,7 +23,7 @@ async function finished(store: ManagedTaskStore, agentId: string, id: string): P
 }
 async function fixture(t: TestContext) {
   const root = await mkdtemp(join(tmpdir(), "background-notifications-"));
-  const store = new ManagedTaskStore({ root, maxLogBytes: 512 * 1024, totalLogBytes: 8 * 1024 * 1024 });
+  const store = new ManagedTaskStore({ root });
   const owner = { id: randomUUID(), provider: "codex", cwd: root };
   const snapshots = new Map<string, any>([[owner.id, { provider: "codex", status: "running", activeTurn: null, pendingPermissions: [], archivedAt: null }]]);
   const sent: { agentId: string; text: string; options: any }[] = [], errors: unknown[] = [];
@@ -182,7 +182,7 @@ test("large instructions are delivered intact in bounded batches without includi
   }
 });
 
-test("legacy records are not replayed and cancelled turns suppress future completion wakes", async t => {
+test("legacy records are not replayed and cancelled turns only suppress tasks from that turn", async t => {
   const f = await fixture(t);
   const legacy = await f.store.start(f.owner, { command: "true", timeoutSeconds: 60 });
   await finished(f.store, f.owner.id, legacy.id);
@@ -192,11 +192,28 @@ test("legacy records are not replayed and cancelled turns suppress future comple
   f.current.status = "idle"; await f.notifier.flush(); assert.equal(f.sent.length, 0);
   const hooks = new Map<string, any>();
   const unregister = registerTaskTools({ addHook(name: string, handler: any) { hooks.set(name, handler); return () => { hooks.delete(name); }; } } as unknown as PluginServerContext, f.store, f.notifier);
-  const running = await f.store.start(f.owner, { command: node("setTimeout(()=>{},200)"), timeoutSeconds: 60 });
-  await hooks.get("agent.turn.after")({ agent: f.owner, outcome: { kind: "canceled" } }, { paseo: f.paseo });
-  await finished(f.store, f.owner.id, running.id);
-  await f.notifier.flush(); assert.equal(f.sent.length, 0);
-  assert.equal((await f.store.get(f.owner.id, running.id)).notificationStatus, "cancelled");
+  f.current.status = "running";
+  // Turn 1 starts a long task and completes normally.
+  await hooks.get("agent.turn.before")({ agent: f.owner, turnId: "turn-1" }, { paseo: f.paseo });
+  const priorTask = await f.store.start(f.owner, { command: node("setTimeout(()=>{},300)"), timeoutSeconds: 60 }, "turn-1");
+  await hooks.get("agent.turn.after")({ agent: f.owner, turnId: "turn-1", outcome: { kind: "completed" } }, { paseo: f.paseo });
+  // Turn 2 starts a task and is canceled.
+  await hooks.get("agent.turn.before")({ agent: f.owner, turnId: "turn-2" }, { paseo: f.paseo });
+  const canceledTask = await f.store.start(f.owner, { command: node("setTimeout(()=>{},200)"), timeoutSeconds: 60 }, "turn-2");
+  await hooks.get("agent.turn.after")({ agent: f.owner, turnId: "turn-2", outcome: { kind: "canceled" } }, { paseo: f.paseo });
+  await Promise.all([finished(f.store, f.owner.id, priorTask.id), finished(f.store, f.owner.id, canceledTask.id)]);
+  f.current.status = "idle";
+  await f.notifier.flush();
+  assert.equal((await f.store.get(f.owner.id, canceledTask.id)).notificationStatus, "cancelled");
+  assert.equal((await f.store.get(f.owner.id, priorTask.id)).notificationStatus, "delivered");
+  assert.equal(f.sent.length, 1);
+  assert.deepEqual(events(f.sent[0]).map(e => e.taskId), [priorTask.id]);
+  // Archiving stops running tasks and cancels their notifications.
+  const activeOnArchive = await f.store.start(f.owner, { command: "sleep 60", timeoutSeconds: 60 });
+  await hooks.get("agent.archive.after")({ agent: f.owner, archivedAt: new Date().toISOString() }, { paseo: f.paseo });
+  const stopped = await finished(f.store, f.owner.id, activeOnArchive.id);
+  assert.equal(stopped.state, "stopped");
+  assert.equal(stopped.notificationStatus, "cancelled");
   await unregister();
 });
 
@@ -254,4 +271,18 @@ test("missing agents back off instead of polling on every flush", async t => {
   await f.notifier.flush();
   await f.notifier.flush();
   assert.equal(refreshes, 1, "missing agent should back off before refreshing again");
+});
+
+test("runner completion events wake the notifier without waiting for fallback polling", async t => {
+  const f = await fixture(t);
+  f.current.status = "idle";
+  // Give the event watcher a moment to attach before the task finishes.
+  await delay(50);
+  const task = await f.store.start(f.owner, { command: node("setTimeout(()=>{},150)"), timeoutSeconds: 60 });
+  for (let attempt = 0; attempt < 80; attempt++) {
+    if (f.sent.length > 0) break;
+    await delay(50);
+  }
+  assert.equal(f.sent.length, 1, "notifier should wake promptly from runner event");
+  assert.deepEqual(events(f.sent[0]).map(e => e.taskId), [task.id]);
 });

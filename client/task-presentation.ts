@@ -2,11 +2,11 @@ import type { ManagedTask } from "../shared/managed";
 
 export const stateLabels: Record<ManagedTask["state"], string> = {
   starting: "启动中", running: "运行中", completed: "已完成", failed: "失败", stopped: "已终止",
-  timed_out: "执行超时", log_limit: "日志达到上限", error: "任务错误", unknown: "状态未知",
+  timed_out: "执行超时", error: "任务错误", unknown: "状态未知",
 };
 export function taskTone(state: ManagedTask["state"]) {
   if (state === "completed") return "statusSuccess";
-  if (["failed", "timed_out", "log_limit", "error"].includes(state)) return "statusDanger";
+  if (["failed", "timed_out", "error"].includes(state)) return "statusDanger";
   if (state === "unknown") return "statusWarning";
   if (state === "running" || state === "starting") return "accent";
   return "foregroundMuted";
@@ -14,11 +14,11 @@ export function taskTone(state: ManagedTask["state"]) {
 export function taskPillPresentation(tasks: readonly Pick<ManagedTask, "state">[], stale = false) {
   const counts: Record<ManagedTask["state"], number> = {
     starting: 0, running: 0, completed: 0, failed: 0, stopped: 0,
-    timed_out: 0, log_limit: 0, error: 0, unknown: 0,
+    timed_out: 0, error: 0, unknown: 0,
   };
   for (const task of tasks) counts[task.state]++;
   const parts = ["后台任务", `总数 ${tasks.length}`, `运行中 ${counts.starting + counts.running}`, `已完成 ${counts.completed}`];
-  const failed = counts.failed + counts.timed_out + counts.log_limit + counts.error;
+  const failed = counts.failed + counts.timed_out + counts.error;
   if (failed) parts.push(`失败 ${failed}`);
   if (counts.stopped) parts.push(`已终止 ${counts.stopped}`);
   if (counts.unknown) parts.push(`状态未知 ${counts.unknown}`);

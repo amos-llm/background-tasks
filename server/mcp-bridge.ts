@@ -182,7 +182,7 @@ export class AntigravityMcpBridge {
     await writeIfChanged(join(this.agyPluginDir, "plugin.json"), JSON.stringify({ name: "paseo-background-tasks" }, null, 2) + "\n", 0o600);
     const config = {
       mcpServers: {
-        paseo: {
+        "paseo-background-tasks": {
           command: process.execPath,
           args: [this.stdioScriptPath],
         },

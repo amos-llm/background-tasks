@@ -21,9 +21,8 @@ paseo plugin install git:amos-llm/background-tasks
 | 工具 | 参数和行为 |
 | --- | --- |
 | `task_start` | `command`、`timeoutSeconds`、可选 `cwd` / `label` / `instruction` / `notifyOnExit`；后台执行原始命令，返回任务 ID、状态及最后 20 行；默认完成后自动唤醒所属 agent |
-| `task_status` | `taskId`；读取任务状态、时间、退出码、信号及通知投递状态；不需要为了等待完成而轮询 |
-| `task_logs` | `taskId`、`tailLines`（默认 20）、可选 `filter` / `before`；读取保存日志的末尾或更早页面 |
-| `task_stop` | `taskId`；取消待发完成通知并终止命令进程组，保留日志 |
+| `task_logs` | `taskId`、`tailLines`（默认 20）、可选 `filter` / `before`；返回任务状态、时间戳、退出码、指令、通知状态及保存日志的末尾或更早页面 |
+| `task_stop` | `taskId`、可选 `deleteLogs`（默认 `false`）；取消待发完成通知并终止任务；`deleteLogs=true` 时一并删除磁盘记录和日志 |
 | `task_list` | 可选 `offset` / `limit`；列出当前 agent 的运行中及历史受管任务 |
 
 传给 `task_start` 的命令应保持前台运行，不要自行追加 `&` 或仅为减少 agent 输出而添加 `| tail` / `| grep`。输出筛选交给 `task_logs`：`filter` 是区分大小写的字面文本，只影响读取结果，原始日志不会改变。每次查询最多搜索一个 64 KiB 日志页面；返回 `before`、`hasEarlier` 和扫描范围，继续传入 `before` 可搜索更早内容。返回给模型的日志文本最多 16 KiB。
@@ -42,7 +41,7 @@ paseo plugin install git:amos-llm/background-tasks
 {"command":"npm test","timeoutSeconds":600,"label":"运行测试","instruction":"检查失败项，修复后继续原任务。"}
 ```
 
-完成消息包含任务 ID、名称、状态、退出码、退出信号和完整后续指令，每条最多合并 8 个结果，消息较大时自动分批；agent 根据通知继续，需要其他详情时调用 `task_status`，需要输出时调用 `task_logs`。客户端时间线会读取保留中的任务记录，分别展示成功、失败等实际状态和退出码，点击通知可重新打开对应日志；记录删除或过期后显示不可用提示。任务在 `task_start` 返回前已经结束时，直接返回结果并记录已投递，不再额外唤醒。
+完成消息包含任务 ID、名称、状态、退出码、退出信号和完整后续指令，每条最多合并 8 个结果，消息较大时自动分批；agent 根据通知继续，需要输出或更多详情时调用 `task_logs`。客户端时间线会读取保留中的任务记录，分别展示成功、失败等实际状态和退出码，点击通知可重新打开对应日志；记录删除或过期后显示不可用提示。任务在 `task_start` 返回前已经结束时，直接返回结果并记录已投递，不再额外唤醒。
 
 手动终止任务会取消其待发通知；用户取消 agent 回合或归档会话时，也会取消此前任务的待通知状态。已发出的消息无法撤回。关闭或忙碌的会话不会被强制打断；发送时使用非中断模式处理检查空闲后的竞态。显式设置 `notifyOnExit:false` 可关闭自动续跑，该模式下需自行确认任务完成。
 
@@ -60,33 +59,32 @@ paseo plugin install git:amos-llm/background-tasks
 
 受管命令通过 `/bin/bash -c` 在 **daemon 主机上以插件进程的用户权限**执行，使用 daemon 环境及指定工作目录，stdin 关闭。不会读取交互式/login shell 配置，不自动继承 Codex 内置 shell 的沙箱或审批设置；工具遵循 Paseo 的工具启用门禁。安装插件意味着同时信任该执行能力。
 
-每个任务由独立 Node runner 启动，拥有独立命令进程组。runner 将 stdout/stderr 收到的原始数据合并写入私有日志文件，磁盘写入有背压，agent 是否读取不影响采集。插件/客户端退出或插件重载后，runner 继续工作，状态和退出码写入磁盘供重连后恢复。不依赖 npm 安装目录或旧的插件 bundle。**主机重启后不会重新执行命令**；runner 异常退出时明确显示“状态未知”和采集可能中断，不猜测退出码。
+每个任务由独立 Node runner 启动：环境支持时优先通过 `systemd-run --user --scope` 运行在独立的 cgroup v2 scope（`paseo-bt-<id>.scope`）中，脱离 `paseo.service` 的进程生命周期，并可终止 `setsid` 脱离进程组的后代进程；不支持时自动回退到独立命令进程组。runner 将 stdout/stderr 收到的原始数据合并写入私有日志文件，磁盘写入有背压，agent 是否读取不影响采集。插件/客户端退出或插件重载后，runner 继续工作，状态、退出码和完成事件写入磁盘供事件通知和重连恢复。不依赖 npm 安装目录或旧的插件 bundle。**主机重启后不会重新执行命令**；runner 异常退出时将任务持久化为“状态未知”终态（记录结束时间并按保留期清理），不猜测退出码。
 
-“完整日志”指 runner 收到的 stdout/stderr 内容，受下述容量和保留期限限制。程序不打印、缓冲输出、重定向到其他文件、原命令自身做了过滤时，插件无法恢复未收到的内容。stderr 和 stdout 按 runner 接收顺序合并，不保证重建程序内部跨流写入的精确顺序。该功能用于文本日志，不提供 PTY、交互输入或完整终端仿真。
+“完整日志”指 runner 收到的 stdout/stderr 内容，不设大小上限，按保留期限自动清理。程序不打印、缓冲输出、重定向到其他文件、原命令自身做了过滤时，插件无法恢复未收到的内容。stderr 和 stdout 按 runner 接收顺序合并，不保证重建程序内部跨流写入的精确顺序。该功能用于文本日志，不提供 PTY、交互输入或完整终端仿真。
 
-终止及超时先发 SIGTERM，3 秒后对身份仍匹配的进程组升级为 SIGKILL。命令 shell 退出但同组子进程仍运行时，任务继续保持运行中。自行清除任务标识、改变身份、脱离进程组的子进程不保证可安全终止。
+终止及超时先发 SIGTERM，3 秒后升级为 SIGKILL（cgroup 模式下覆盖整个 scope 内所有后代进程；回退到进程组模式时按身份校验终止同组进程，脱离进程组的子进程不保证可安全终止）。命令 shell 退出但同组/同 cgroup 子进程仍运行时，任务继续保持运行中。会话归档时会自动停止该会话仍在运行的任务并取消待发通知；取消回合时仅取消本回合启动的任务的待发通知。
 
 新任务必须在 `task_start` 中明确通过 `timeoutSeconds` 指定执行时限，范围为 1 至 604800 秒（7 天），不提供默认超时；超时状态为 `timed_out`。长期运行的服务和 watcher 也受此限制，应按需设置合适的时限。已有任务继续使用启动时的配置。
 
 后台任务界面仅查询 `task_start` 登记的任务，不扫描或展示 Codex / Pi / Antigravity 内置 shell、pi-background 等其他工具启动的进程。外部命令不会自动转为受管任务，也无法事后补回完整日志或退出码。
 
-## 存储和配额
+## 存储和配置
 
 默认数据目录为 `$PASEO_HOME/background-tasks`；未设置 `PASEO_HOME` 时使用 `~/.paseo/background-tasks`。按 agent ID 的 SHA-256 和随机任务 ID 分目录，目录权限 0700，日志/元数据权限 0600。不会把执行环境变量写入元数据。任务访问和终止均检查归属，日志 RPC 不接受任意文件路径。
 
-下列环境变量配置在 **启动 daemon 的环境中**；修改后重启 daemon。已启动 runner 保持其启动时的日志上限和超时配置。
+下列环境变量配置在 **启动 daemon 的环境中**；修改后重启 daemon。
 
 | 变量 | 默认值 | 含义 |
 | --- | --- | --- |
 | `BACKGROUND_TASKS_DATA_DIR` | 见上文 | 持久化数据目录，重载后必须保持一致 |
-| `BACKGROUND_TASKS_MAX_LOG_BYTES` | `104857600`（100 MiB） | 单个任务的日志上限 |
-| `BACKGROUND_TASKS_TOTAL_LOG_BYTES` | `1073741824`（1 GiB） | 日志总预算；启动任务时预留该任务的完整额度 |
 | `BACKGROUND_TASKS_MAX_CONCURRENT` | `8` | 当前主机最多同时运行的受管任务数 |
 | `BACKGROUND_TASKS_RETENTION_DAYS` | `7` | 已结束任务及日志保留天数 |
+| `BACKGROUND_TASKS_DISABLE_CGROUP` | 关闭 | 设为 `1` 可禁用 `systemd-run --user --scope` cgroup 隔离，强制使用进程组模式 |
 | `BACKGROUND_TASKS_AGY_AUTO_INSTALL` | 启用 | 设为 `0` 可禁用自动写入 Antigravity MCP 插件清单（改为自行用 `agy mcp add` 指向 `$PASEO_HOME/background-tasks/mcp-stdio.cjs`） |
 | `BACKGROUND_TASKS_AGY_PLUGIN_DIR` | `~/.gemini/config/plugins/paseo-background-tasks` | Antigravity MCP 插件清单目录 |
 
-到达单任务上限后，额外输出会触发停止任务，并明确标记 `log_limit` / `logTruncated`；不会悄悄丢掉前面的日志后仍声称完整。日志写入失败也会停止任务并记录错误。总预算不足时拒绝新任务；可等待已结束日志过期清理释放空间或增加配额。预算针对日志数据，不包含元数据和文件系统开销。已结束记录每分钟清理；运行中任务不按期限删除。状态未知的记录保留供排查。
+不设单任务日志大小上限或总预算；日志写入失败会停止任务并记录错误（标记 `logTruncated`）。已结束记录（含持久化为 `unknown` 终态的记录）每分钟清理；运行中任务不按期限删除。
 
 ## 本地开发
 
