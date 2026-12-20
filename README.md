@@ -2,7 +2,7 @@
 
 为 Codex / Pi / Antigravity (`agy`) 提供统一的后台任务工具、完整日志存储和实时日志面板。agent 默认只读取最后几行，你可以查看同一任务保存的全部输出。后台任务入口仅显示通过 `task_start` 启动的任务。
 
-需要 Paseo >= 0.15.4 和 Linux daemon。Pi 需要可用的内置 MCP 或 `pi-mcp-adapter`，用来接收 Paseo 注入的工具。Antigravity (`agy`) 会由插件在首次打开会话时自动通过本地 Unix socket 桥接并安装 `~/.gemini/config/plugins/paseo-background-tasks` MCP 插件（因为当前 Paseo 内置的 `antigravity-provider` 尚未转发 `mcpServers`）；在非 Paseo 环境下运行 `agy` 时该桥接不暴露工具。
+需要 Paseo >= 0.15.4 和 Linux daemon。Pi 会由插件在首次打开会话时自动写入 `~/.pi/agent/extensions/paseo-background-tasks.js` 扩展，通过本地 Unix socket 桥接以 `exposure: "direct"` 直接将 `task_start` / `task_logs` / `task_stop` / `task_list` 暴露为顶层工具（避免 Pi 默认 `codemode` 隐藏工具导致模型注意不到），并为老会话自动补齐指引；Antigravity (`agy`) 会自动安装 `~/.gemini/config/plugins/paseo-background-tasks` MCP 插件（因为当前 Paseo 内置的 `antigravity-provider` 尚未转发 `mcpServers`）。两者在非 Paseo 环境下均自动静默、不暴露工具。
 
 ```sh
 paseo plugin install git:amos-llm/background-tasks

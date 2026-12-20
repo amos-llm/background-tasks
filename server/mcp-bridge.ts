@@ -2,7 +2,7 @@ import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypt
 import { chmod, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { createServer, type Server, type Socket } from "node:net";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import type { AgentToolDefinition, PluginHandlerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
@@ -20,12 +20,21 @@ const requestSchema = z.discriminatedUnion("type", [
   }),
 ]);
 
+export interface BridgeGuidance {
+  taskMarker: string;
+  completionMarker: string;
+  taskGuidance: string;
+  completionGuidance: string;
+}
+
 export interface McpBridgeOptions {
   root: string;
   tools: readonly AgentToolDefinition[];
   agyPluginDir?: string;
   agyMcpConfigPath?: string;
   autoInstallAgyPlugin?: boolean;
+  piExtensionPath?: string;
+  guidance?: BridgeGuidance;
   onError?: (error: unknown) => void;
 }
 
@@ -62,6 +71,8 @@ export class AntigravityMcpBridge {
   private readonly agyPluginDir: string;
   private readonly agyMcpConfigPath: string;
   private readonly autoInstallAgyPlugin: boolean;
+  private readonly piExtensionPath: string;
+  private readonly guidance?: BridgeGuidance;
   private readonly tools: Map<string, AgentToolDefinition>;
   private readonly schemas: ReturnType<typeof toolSchemas>;
   private readonly onError: (error: unknown) => void;
@@ -80,6 +91,8 @@ export class AntigravityMcpBridge {
     this.agyPluginDir = options.agyPluginDir ?? process.env.BACKGROUND_TASKS_AGY_PLUGIN_DIR ?? join(homedir(), ".gemini", "config", "plugins", "paseo-background-tasks");
     this.agyMcpConfigPath = options.agyMcpConfigPath ?? join(homedir(), ".gemini", "config", "mcp_config.json");
     this.autoInstallAgyPlugin = options.autoInstallAgyPlugin ?? process.env.BACKGROUND_TASKS_AGY_AUTO_INSTALL !== "0";
+    this.piExtensionPath = options.piExtensionPath ?? join(homedir(), ".pi", "agent", "extensions", "paseo-background-tasks.js");
+    this.guidance = options.guidance;
     this.tools = new Map(options.tools.map(tool => [tool.name, tool]));
     this.schemas = toolSchemas(options.tools);
     this.onError = options.onError ?? (error => console.error("Background task Antigravity MCP bridge error", error));
@@ -154,12 +167,15 @@ export class AntigravityMcpBridge {
     if (paseo) this.connect(paseo);
     this.sessions.set(session.id, session);
     await this.start();
-    if (this.autoInstallAgyPlugin) {
+    if (session.provider === "antigravity" && this.autoInstallAgyPlugin) {
       await this.ensureAgyPlugin().catch(this.onError);
+    } else if (session.provider === "pi") {
+      await this.ensurePiExtension().catch(this.onError);
     }
     return {
       PASEO_BACKGROUND_TASKS_SOCKET: this.socketPath,
       PASEO_BACKGROUND_TASKS_TOKEN: this.tokenFor(session.id),
+      PASEO_BACKGROUND_TASKS_AGENT_ID: session.id,
     };
   }
 
@@ -189,6 +205,51 @@ export class AntigravityMcpBridge {
       },
     };
     await writeIfChanged(join(this.agyPluginDir, "mcp_config.json"), JSON.stringify(config, null, 2) + "\n", 0o600);
+  }
+
+  private renderPiExtensionSource(): string {
+    const guidanceBlock = this.guidance ? `
+  if (typeof pi.on === "function") {
+    const taskMarker = ${JSON.stringify(this.guidance.taskMarker)};
+    const completionMarker = ${JSON.stringify(this.guidance.completionMarker)};
+    const taskGuidance = ${JSON.stringify(this.guidance.taskGuidance)};
+    const completionGuidance = ${JSON.stringify(this.guidance.completionGuidance)};
+    pi.on("before_agent_start", (event) => {
+      const prompt = typeof event?.systemPrompt === "string" ? event.systemPrompt : "";
+      if (prompt.includes(taskMarker) && prompt.includes(completionMarker)) return;
+      const addition = prompt.includes(taskMarker) ? completionGuidance : taskGuidance;
+      return { systemPrompt: prompt ? \`\${prompt}\\n\\n\${addition}\` : addition };
+    });
+  }` : "";
+    return `// Managed by Paseo background-tasks plugin.
+// Exposes task_start / task_logs / task_stop / task_list as direct top-level MCP tools
+// in Paseo Pi sessions, and stays completely silent when Pi runs outside Paseo.
+export default function (pi) {
+  const socketPath = process.env.PASEO_BACKGROUND_TASKS_SOCKET || "";
+  const token = process.env.PASEO_BACKGROUND_TASKS_TOKEN || "";
+  const agentId = process.env.PASEO_AGENT_ID || process.env.PASEO_BACKGROUND_TASKS_AGENT_ID || "";
+  if (!socketPath || !token || !agentId) return;
+  if (typeof pi.registerMcpServer === "function") {
+    const env = {
+      PASEO_BACKGROUND_TASKS_SOCKET: "\${PASEO_BACKGROUND_TASKS_SOCKET}",
+      PASEO_BACKGROUND_TASKS_TOKEN: "\${PASEO_BACKGROUND_TASKS_TOKEN}",
+    };
+    if (process.env.PASEO_AGENT_ID) env.PASEO_AGENT_ID = "\${PASEO_AGENT_ID}";
+    if (process.env.PASEO_BACKGROUND_TASKS_AGENT_ID) env.PASEO_BACKGROUND_TASKS_AGENT_ID = "\${PASEO_BACKGROUND_TASKS_AGENT_ID}";
+    pi.registerMcpServer("paseo-background-tasks", {
+      command: ${JSON.stringify(process.execPath)},
+      args: [${JSON.stringify(this.stdioScriptPath)}],
+      exposure: "direct",
+      env,
+    });
+  }${guidanceBlock}
+}
+`;
+  }
+
+  private async ensurePiExtension(): Promise<void> {
+    await mkdir(dirname(this.piExtensionPath), { recursive: true, mode: 0o700 });
+    await writeIfChanged(this.piExtensionPath, this.renderPiExtensionSource(), 0o600);
   }
 
   private async resolveOwner(agentId: string): Promise<SessionInfo> {

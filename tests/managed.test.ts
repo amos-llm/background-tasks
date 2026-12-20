@@ -253,7 +253,7 @@ test("the same attached tool definitions execute for Pi, Codex and Antigravity a
   const hooks = new Map<string, any>();
   const unregister = registerTaskTools({ addHook(name: string, handler: any) {
     hooks.set(name, handler); return () => { hooks.delete(name); };
-  } } as unknown as PluginServerContext, store, undefined, { autoInstallAgyPlugin: false });
+  } } as unknown as PluginServerContext, store, undefined, { autoInstallAgyPlugin: false, piExtensionPath: join(store.root, "pi-extension.js") });
   const hook = hooks.get("agent.open.before");
   const create = hooks.get("agent.create.before");
   for (const provider of ["pi", "codex", "antigravity"]) {
@@ -278,12 +278,14 @@ test("the same attached tool definitions execute for Pi, Codex and Antigravity a
     const attached = await hook({ request });
     assert.equal(attached.tools.length, 4);
     assert.equal(attached.env.EXISTING, "1");
-    if (provider === "antigravity") {
+    if (provider === "antigravity" || provider === "pi") {
       assert.ok(attached.env.PASEO_BACKGROUND_TASKS_SOCKET);
       assert.match(attached.env.PASEO_BACKGROUND_TASKS_TOKEN, /^[a-f0-9]{64}$/);
+      assert.equal(attached.env.PASEO_BACKGROUND_TASKS_AGENT_ID, agent.id);
     } else {
       assert.equal(attached.env.PASEO_BACKGROUND_TASKS_SOCKET, undefined);
       assert.equal(attached.env.PASEO_BACKGROUND_TASKS_TOKEN, undefined);
+      assert.equal(attached.env.PASEO_BACKGROUND_TASKS_AGENT_ID, undefined);
     }
     const tools = new Map<string, AgentToolDefinition>(attached.tools.map((tool: AgentToolDefinition) => [tool.name, tool]));
     const context = { agent, paseo: { agents: { ref: () => ({ refresh: async () => {}, current: () => ({ provider, status: "running" }) }) } } as any, signal: new AbortController().signal };

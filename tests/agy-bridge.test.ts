@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
 import test from "node:test";
 import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
 import { isActiveTask } from "../shared/managed";
@@ -280,4 +281,116 @@ test("Antigravity bridge preserves multi-byte UTF-8 payloads across chunked sock
   const logs = (await client.request("tools/call", { name: "task_logs", arguments: { taskId } })).result.structuredContent;
   assert.ok(!logs.text.includes("\uFFFD"), "chunked UTF-8 response must not contain replacement characters");
   assert.equal(logs.task.instruction, instruction);
+});
+
+test("Pi direct MCP extension registers exposure=direct only in Paseo sessions, injects guidance for legacy sessions, and executes tasks", async t => {
+  const root = await mkdtemp(join(tmpdir(), "bg-pi-bridge-"));
+  const piExtensionPath = join(root, "pi-extensions", "paseo-background-tasks.js");
+  const workdir = join(root, "work");
+  await (await import("node:fs/promises")).mkdir(workdir, { recursive: true });
+  const store = new ManagedTaskStore({ root: join(root, "state") });
+  const agentId = randomUUID();
+  const paseo = {
+    agents: {
+      ref: () => ({
+        refresh: async () => {},
+        current: () => ({ provider: "pi", cwd: workdir, status: "running", activeTurn: null, pendingPermissions: [], archivedAt: null, title: "Pi Test" }),
+      }),
+    },
+  } as unknown as PluginHandlerContext["paseo"];
+  const hooks = new Map<string, any>();
+  const unregister = registerTaskTools(
+    { addHook(name: string, handler: any) { hooks.set(name, handler); return () => { hooks.delete(name); }; } } as unknown as PluginServerContext,
+    store, undefined, { autoInstallAgyPlugin: false, piExtensionPath },
+  );
+  t.after(async () => {
+    await unregister();
+    for (const task of await store.list(agentId)) {
+      if (isActiveTask(task)) await store.stop(agentId, task.id);
+    }
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const opened = await hooks.get("agent.open.before")({
+    request: { agentId, provider: "pi", cwd: workdir, workspaceId: "ws-1", title: "Pi Test", purpose: "interactive", env: { BASE: "1" }, tools: [] },
+  }, { paseo });
+  assert.equal(opened.env.BASE, "1");
+  assert.equal(opened.env.PASEO_BACKGROUND_TASKS_SOCKET, join(store.root, "mcp.sock"));
+  assert.match(opened.env.PASEO_BACKGROUND_TASKS_TOKEN, /^[a-f0-9]{64}$/);
+  assert.equal(opened.env.PASEO_BACKGROUND_TASKS_AGENT_ID, agentId);
+  assert.equal((await stat(piExtensionPath)).mode & 0o777, 0o600);
+
+  const extMod = await import(`${pathToFileURL(piExtensionPath).href}?t=${Date.now()}`);
+  assert.equal(typeof extMod.default, "function");
+
+  // Standalone Pi (outside Paseo): silent, registers nothing.
+  const prevEnv = {
+    socket: process.env.PASEO_BACKGROUND_TASKS_SOCKET,
+    token: process.env.PASEO_BACKGROUND_TASKS_TOKEN,
+    agentId: process.env.PASEO_AGENT_ID,
+    btAgentId: process.env.PASEO_BACKGROUND_TASKS_AGENT_ID,
+  };
+  t.after(() => {
+    if (prevEnv.socket === undefined) delete process.env.PASEO_BACKGROUND_TASKS_SOCKET; else process.env.PASEO_BACKGROUND_TASKS_SOCKET = prevEnv.socket;
+    if (prevEnv.token === undefined) delete process.env.PASEO_BACKGROUND_TASKS_TOKEN; else process.env.PASEO_BACKGROUND_TASKS_TOKEN = prevEnv.token;
+    if (prevEnv.agentId === undefined) delete process.env.PASEO_AGENT_ID; else process.env.PASEO_AGENT_ID = prevEnv.agentId;
+    if (prevEnv.btAgentId === undefined) delete process.env.PASEO_BACKGROUND_TASKS_AGENT_ID; else process.env.PASEO_BACKGROUND_TASKS_AGENT_ID = prevEnv.btAgentId;
+  });
+
+  delete process.env.PASEO_BACKGROUND_TASKS_SOCKET;
+  delete process.env.PASEO_BACKGROUND_TASKS_TOKEN;
+  delete process.env.PASEO_AGENT_ID;
+  delete process.env.PASEO_BACKGROUND_TASKS_AGENT_ID;
+  const standaloneRegistered: any[] = [];
+  const standaloneHooks: any[] = [];
+  extMod.default({
+    registerMcpServer: (...args: any[]) => standaloneRegistered.push(args),
+    on: (...args: any[]) => standaloneHooks.push(args),
+  });
+  assert.equal(standaloneRegistered.length, 0);
+  assert.equal(standaloneHooks.length, 0);
+
+  // Paseo Pi session: registers direct MCP server and before_agent_start guidance hook.
+  process.env.PASEO_BACKGROUND_TASKS_SOCKET = opened.env.PASEO_BACKGROUND_TASKS_SOCKET;
+  process.env.PASEO_BACKGROUND_TASKS_TOKEN = opened.env.PASEO_BACKGROUND_TASKS_TOKEN;
+  process.env.PASEO_BACKGROUND_TASKS_AGENT_ID = opened.env.PASEO_BACKGROUND_TASKS_AGENT_ID;
+  const registered: any[] = [];
+  const piHooks = new Map<string, any>();
+  extMod.default({
+    registerMcpServer: (name: string, config: any) => registered.push({ name, config }),
+    on: (event: string, handler: any) => piHooks.set(event, handler),
+  });
+  assert.equal(registered.length, 1);
+  assert.equal(registered[0].name, "paseo-background-tasks");
+  assert.equal(registered[0].config.exposure, "direct");
+  assert.equal(registered[0].config.command, process.execPath);
+  assert.deepEqual(registered[0].config.args, [join(store.root, "mcp-stdio.cjs")]);
+  assert.equal(registered[0].config.env.PASEO_BACKGROUND_TASKS_SOCKET, "${PASEO_BACKGROUND_TASKS_SOCKET}");
+  assert.equal(registered[0].config.env.PASEO_BACKGROUND_TASKS_TOKEN, "${PASEO_BACKGROUND_TASKS_TOKEN}");
+  assert.equal(registered[0].config.env.PASEO_BACKGROUND_TASKS_AGENT_ID, "${PASEO_BACKGROUND_TASKS_AGENT_ID}");
+
+  const beforeStart = piHooks.get("before_agent_start");
+  assert.equal(typeof beforeStart, "function");
+  const patched = beforeStart({ systemPrompt: "Base prompt." });
+  assert.ok(patched.systemPrompt.startsWith("Base prompt.\n\n[Paseo background-tasks]"));
+  assert.equal(beforeStart({ systemPrompt: patched.systemPrompt }), undefined);
+
+  // End-to-end stdio MCP using PASEO_BACKGROUND_TASKS_AGENT_ID without PASEO_AGENT_ID.
+  const client = startMcpClient(join(store.root, "mcp-stdio.cjs"), {
+    PASEO_BACKGROUND_TASKS_SOCKET: opened.env.PASEO_BACKGROUND_TASKS_SOCKET,
+    PASEO_BACKGROUND_TASKS_TOKEN: opened.env.PASEO_BACKGROUND_TASKS_TOKEN,
+    PASEO_AGENT_ID: "",
+    PASEO_BACKGROUND_TASKS_AGENT_ID: agentId,
+  });
+  t.after(() => client.close());
+  const init = await client.request("initialize", { protocolVersion: "2025-11-25" });
+  assert.match(init.result.instructions, /task_start/);
+  const listed = await client.request("tools/list");
+  assert.deepEqual(listed.result.tools.map((tool: any) => tool.name), ["task_start", "task_logs", "task_stop", "task_list"]);
+  const started = await client.request("tools/call", {
+    name: "task_start",
+    arguments: { command: "printf 'pi-direct-ok\\n'", timeoutSeconds: 60, label: "Pi Direct" },
+  });
+  assert.notEqual(started.result.isError, true);
+  assert.equal(started.result.structuredContent.task.provider, "pi");
 });

@@ -2,7 +2,7 @@
 
 在 Codex / Pi / Antigravity (`agy`) 会话中统一启动后台命令，完整保存受管 stdout/stderr；agent 默认只收到最后 20 行，你可以在实时日志面板翻阅保存的全部输出。
 
-需要 Paseo >= 0.15.4 和 Linux daemon。Pi 需要可用的内置 MCP 或 pi-mcp-adapter。插件通过 Paseo 注入 task_start、task_logs、task_stop、task_list，并为 Antigravity (`agy`) 自动提供本地 Unix socket MCP 桥接与 `~/.gemini/config/plugins/paseo-background-tasks` 清单（MCP 服务名 `paseo-background-tasks`，在非 Paseo 会话中自动静默、不暴露工具）。命令以 daemon 用户权限执行，不自动继承 provider 内置 shell 的沙箱和审批设置。
+需要 Paseo >= 0.15.4 和 Linux daemon。插件通过 Paseo 注入 task_start、task_logs、task_stop、task_list，并为 Pi 自动写入 `~/.pi/agent/extensions/paseo-background-tasks.js`（以 `exposure: "direct"` 直接暴露顶层工具并为老会话补齐指引）、为 Antigravity (`agy`) 自动提供本地 Unix socket MCP 桥接与 `~/.gemini/config/plugins/paseo-background-tasks` 清单（MCP 服务名 `paseo-background-tasks`，在非 Paseo 会话中均自动静默、不暴露工具）。命令以 daemon 用户权限执行，不自动继承 provider 内置 shell 的沙箱和审批设置。
 
 新建 Codex / Pi / Antigravity agent 时自动加入执行规则：服务、watcher、构建、测试、类型检查、依赖安装、后台任务、可能耗时或需要完整日志的命令必须使用 task_start，即使等待前台结果或预计很快结束；普通 shell 用于文件查看、搜索、Git 查看和编辑等短操作。工具未直接显示时先搜索发现。规则随会话配置保留，不覆盖原有提示、不重复注入；已有 agent 的提示不会自动更新，需明确指定工具或新建会话。规则仍依赖模型遵守；当前 SDK 无内置 shell 拦截 hook，硬性路由需要宿主/provider 支持，插件无法保证每次选用。
 

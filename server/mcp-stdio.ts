@@ -9,7 +9,7 @@ const { StringDecoder } = require("node:string_decoder");
 
 const socketPath = process.env.PASEO_BACKGROUND_TASKS_SOCKET || "";
 const token = process.env.PASEO_BACKGROUND_TASKS_TOKEN || "";
-const agentId = process.env.PASEO_AGENT_ID || "";
+const agentId = process.env.PASEO_AGENT_ID || process.env.PASEO_BACKGROUND_TASKS_AGENT_ID || "";
 const active = Boolean(socketPath && token && agentId);
 const inflight = new Map();
 
@@ -87,6 +87,9 @@ async function handle(message) {
         protocolVersion: (params && params.protocolVersion) || "2024-11-05",
         capabilities: { tools: {} },
         serverInfo: { name: "paseo-background-tasks", version: "0.2.2" },
+        ...(active ? {
+          instructions: "Use task_start (with command and explicit timeoutSeconds) instead of bash/run_command for servers, watchers, builds, tests, typechecks, installs, background jobs, or commands needing full user-visible logs. Never pipe output through grep/rg/head/tail/sed/awk; use task_logs to read or filter output.",
+        } : {}),
       });
       return;
     }

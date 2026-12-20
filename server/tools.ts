@@ -11,7 +11,8 @@ const completionGuidanceMarker = "[Paseo task completion notifications]";
 const completionGuidance = `${completionGuidanceMarker}
 task_start defaults to notifyOnExit=true and automatically resumes this agent when idle with the task state, exit code, exit signal, and saved instruction. Do not sleep or poll task_logs waiting for completion; continue independent work or end the turn. Use task_logs only when you need output or details (or when notifyOnExit=false).`;
 const taskGuidance = `${taskGuidanceMarker}
-Use task_start (on the paseo or paseo-background-tasks MCP server; discover it if lazy-loaded) for servers, watchers, builds, tests, typechecks, installs, background jobs, or any command needing full user-visible logs — even when waiting in the foreground. Use the normal shell only for short inspection, search, Git, or edit commands. Pass the original foreground command and explicit timeoutSeconds without &, nohup, redirection, or output-filtering pipes (| tail, | grep, etc.); filter only your view via task_logs. Commands run on the Linux daemon host outside the provider shell sandbox.
+IMPORTANT: ALWAYS use task_start (direct tool mcp__paseo-background-tasks__task_start or task_start on the paseo / paseo-background-tasks MCP server; discover it if lazy-loaded) instead of bash/run_command/exec_command for servers, watchers, builds, tests, typechecks, installs, background jobs, or any command needing full user-visible logs — even when waiting in the foreground.
+Call task_start with { command, timeoutSeconds, label?, instruction?, cwd? }. Use the normal shell only for short inspection, search, Git, or edit commands. Pass the original foreground command and explicit timeoutSeconds without &, nohup, redirection, or output-filtering pipes (| tail, | grep, etc.); filter only your view via task_logs. Commands run on the Linux daemon host outside the provider shell sandbox.
 ${completionGuidance}`;
 
 export type RegisterTaskToolsOptions = Partial<Omit<McpBridgeOptions, "root" | "tools">> & {
@@ -92,7 +93,17 @@ export function registerTaskTools(
     }),
   ];
   const bridge = options.enableAntigravityBridge !== false && process.platform === "linux"
-    ? new AntigravityMcpBridge({ root: store.root, tools, ...options })
+    ? new AntigravityMcpBridge({
+        root: store.root,
+        tools,
+        guidance: {
+          taskMarker: taskGuidanceMarker,
+          completionMarker: completionGuidanceMarker,
+          taskGuidance,
+          completionGuidance,
+        },
+        ...options,
+      })
     : undefined;
   const removeTools = server.addHook("agent.open.before", async ({ request }, context) => {
     if (process.platform !== "linux" || !isSupportedProvider(request.provider) || request.purpose === "history") return;
@@ -101,7 +112,7 @@ export function registerTaskTools(
       bridge?.connect(context.paseo);
     }
     let env = request.env;
-    if (request.provider === "antigravity" && bridge) {
+    if ((request.provider === "antigravity" || request.provider === "pi") && bridge) {
       const bridgeEnv = await bridge.prepareSession({
         id: request.agentId, provider: request.provider, cwd: request.cwd,
         workspaceId: request.workspaceId ?? null, title: request.title ?? null,
