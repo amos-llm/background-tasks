@@ -1,16 +1,16 @@
 # 后台任务
 
-在 Codex / Pi / Antigravity (`agy`) 会话中统一启动后台命令，完整保存受管 stdout/stderr；agent 默认只收到最后 20 行，你可以在实时日志面板翻阅保存的全部输出。
+在 Codex / Pi / Antigravity (`agy`) 会话中统一启动后台命令，完整保存受管 stdout/stderr；agent 不直接接收整段日志，而是按需只读访问返回的 `logPath`，你可以在实时日志面板翻阅保存的全部输出。
 
-需要 Paseo >= 0.15.4 和 Linux daemon。插件通过 Paseo 注入 task_start、task_logs、task_stop、task_list，并为 Pi 自动写入 `~/.pi/agent/extensions/paseo-background-tasks.js`（以 `exposure: "direct"` 直接暴露顶层工具并为老会话补齐指引）、为 Antigravity (`agy`) 自动提供本地 Unix socket MCP 桥接与 `~/.gemini/config/plugins/paseo-background-tasks` 清单（MCP 服务名 `paseo-background-tasks`，在非 Paseo 会话中均自动静默、不暴露工具）。命令以 daemon 用户权限执行，不自动继承 provider 内置 shell 的沙箱和审批设置。
+需要 Paseo >= 0.15.4 和 Linux daemon。插件通过 Paseo 注入 task_start、task_stop、task_list，并为 Pi 自动写入 `~/.pi/agent/extensions/paseo-background-tasks.js`（以 `exposure: "direct"` 直接暴露顶层工具并为老会话补齐指引）、为 Antigravity (`agy`) 自动提供本地 Unix socket MCP 桥接与 `~/.gemini/config/plugins/paseo-background-tasks` 清单（MCP 服务名 `paseo-background-tasks`，在非 Paseo 会话中均自动静默、不暴露工具）。命令以 daemon 用户权限执行，不自动继承 provider 内置 shell 的沙箱和审批设置。
 
 新建 Codex / Pi / Antigravity agent 时自动加入执行规则：服务、watcher、构建、测试、类型检查、依赖安装、后台任务、可能耗时或需要完整日志的命令必须使用 task_start，即使等待前台结果或预计很快结束；普通 shell 用于文件查看、搜索、Git 查看和编辑等短操作。工具未直接显示时先搜索发现。规则随会话配置保留，不覆盖原有提示、不重复注入；已有 agent 的提示不会自动更新，需明确指定工具或新建会话。规则仍依赖模型遵守；当前 SDK 无内置 shell 拦截 hook，硬性路由需要宿主/provider 支持，插件无法保证每次选用。
 
-task_start 在执行前拒绝常见的输出过滤管道（grep/egrep/fgrep/rg/head/tail/sed/awk，含常见包装），防止用户的实时日志在采集前丢失或被缓冲。拒绝时不启动、不自动改写，要求 agent 用原始前台命令重试，再用 task_logs 的 tailLines/filter/before 限制自身读取范围；不能改用其他 shell 绕过。引号内普通参数、注释和 heredoc 数据不当作管道。检查只覆盖常见写法，不解析脚本内部或动态命令，也不保证发现其他过滤器或重定向。重载后重新注入的工具也会对已有 agent 执行这项检查。
+task_start 在执行前拒绝常见的输出过滤管道（grep/egrep/fgrep/rg/head/tail/sed/awk，含常见包装），防止用户的实时日志在采集前丢失或被缓冲。拒绝时不启动、不自动改写，要求 agent 用原始前台命令重试，再直接只读读取或检索返回的 logPath 限制自身读取范围；不能改用其他 shell 绕过。引号内普通参数、注释和 heredoc 数据不当作管道。检查只覆盖常见写法，不解析脚本内部或动态命令，也不保证发现其他过滤器或重定向。重载后重新注入的工具也会对已有 agent 执行这项检查。
 
 task_start 成功返回后，工具结果在时间线显示为“后台任务已启动”卡片，包含任务名称和实时状态，点击打开对应日志。任务结束后该卡片继续更新并可重新查看日志；不额外发送用户消息。
 
-task_start 默认 notifyOnExit=true，可保存 label 和 instruction。任务结束后，runner 写入完成事件立即唤醒通知器（附带 30 秒兜底检查），所属 agent 空闲且没有待审批请求时自动收到简短完成消息并继续执行，不需要 sleep 或模型轮询。忙时排队，多个结果合并发送；每条消息最多合并 8 个任务，包含状态、退出码、退出信号和完整指令，较大时自动分批；其他详情和日志由 agent 按需读取。手动终止任务会取消待发通知；取消 agent 回合仅取消本回合启动的任务的待发通知；归档会话会取消待发通知并自动停止该会话仍在运行的任务。已发出的消息无法撤回。通知回执单独持久化，重载或恢复连接后补发未投递结果，发送失败退避重试；发送成功到回执落盘之间崩溃仍可能重复，使用稳定事件 ID 识别。旧任务不追溯唤醒。设置 notifyOnExit=false 可关闭自动续跑。
+task_start 默认 notifyOnExit=true，可保存 label 和 instruction。任务结束后，runner 写入完成事件立即唤醒通知器（附带 30 秒兜底检查），所属 agent 空闲且没有待审批请求时自动收到简短完成消息并继续执行，不需要 sleep 或模型轮询。忙时排队，多个结果合并发送；每条消息最多合并 8 个任务，包含状态、退出码、退出信号、完整指令和 logPath，较大时自动分批；需要查看或检索输出时由 agent 直接只读访问 logPath。手动终止任务会取消待发通知；取消 agent 回合仅取消本回合启动的任务的待发通知；归档会话会取消待发通知并自动停止该会话仍在运行的任务。已发出的消息无法撤回。通知回执单独持久化，重载或恢复连接后补发未投递结果，发送失败退避重试；发送成功到回执落盘之间崩溃仍可能重复，使用稳定事件 ID 识别。旧任务不追溯唤醒。设置 notifyOnExit=false 可关闭自动续跑。
 
 通过 task_start 启动的任务显示在输入框上方的 pill，使用“后台任务 N/M”（运行中数量 / 任务总数）短标签；完整状态统计放在展开后的列表顶部并支持换行，Pill 使用终端图标；失败或状态异常在列表中说明；点击打开任务列表，再点击任务条目直接在右侧栏显示日志；终止按钮独立操作。其他 shell 工具启动的命令不计入 pill，也不出现在列表中；列表分为“运行中”和“最近结束”，后者显示最近 20 条保留记录；全部结束后仍显示 0/任务总数，无保留记录后隐藏。时间线完成通知显示实际成功/失败状态和退出码，点击可重新打开日志。没有独立任务管理页或命令中心入口；侧栏仅显示选中任务的日志，已打开的日志在任务结束后仍更新最终状态。完整命令与目录始终展开显示，不提供折叠操作。任务名称和命令分层展示，状态使用颜色及文字共同区分。支持每 500ms 增量读取、旧日志分页、显式跟随/暂停、已加载日志搜索和复制；暂停跟随时仍更新任务状态。终止任务保留任务记录和日志，不提供手动删除日志功能。界面最多加载 2 MiB，不影响磁盘保留内容。
 

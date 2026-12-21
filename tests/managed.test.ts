@@ -47,7 +47,7 @@ function directory(root: string, agentId: string, id: string) {
   return join(root, createHash("sha256").update(agentId).digest("hex"), id);
 }
 
-test("full output survives tail/filter queries, UTF-8 pages and a new store instance", async t => {
+test("full output survives UTF-8 pages and a new store instance", async t => {
   const { store, owner, root } = await fixture(t);
   const task = await store.start(owner, { command: node("for(let i=0;i<3000;i++) console.log('第'+i+'行 '+(i%10===0?'ERROR':'OK')); console.error('stderr-marker');"), timeoutSeconds: 60 });
   assert.equal((await finished(store, owner.id, task.id)).state, "completed");
@@ -55,17 +55,6 @@ test("full output survives tail/filter queries, UTF-8 pages and a new store inst
   assert.equal((await stat(join(directory(root, owner.id, task.id), "output.log"))).mode & 0o777, 0o600);
   assert.ok(raw.includes("第0行 ERROR\n")); assert.ok(raw.includes("第2999行 OK\n")); assert.ok(raw.includes("stderr-marker"));
   assert.equal(raw.split("\n").length, 3002);
-  const tail = await store.tail(owner.id, task.id, { tailLines: 5, filter: "ERROR" });
-  assert.equal(tail.text.split("\n").length, 5);
-  assert.ok(tail.text.split("\n").every(line => line.includes("ERROR")));
-  assert.equal(await readFile(join(directory(root, owner.id, task.id), "output.log"), "utf8"), raw);
-  let tailBefore: number | undefined, allTails = "";
-  do {
-    const part = await store.tail(owner.id, task.id, { tailLines: 17, before: tailBefore });
-    allTails = part.text + (allTails ? "\n" + allTails : "");
-    tailBefore = part.before;
-  } while (tailBefore > 0);
-  assert.equal(allTails + "\n", raw, "tail pagination must not skip lines cropped from the model response");
   const recovered = new ManagedTaskStore({ root });
   assert.equal((await recovered.get(owner.id, task.id)).exitCode, 0);
   let end: number | undefined, assembled = "";
@@ -92,7 +81,7 @@ test("filtered commands are rejected before execution or task creation; retry ke
   const { store, owner, root } = await fixture(t);
   const marker = join(root, "must-not-exist");
   const rejected = node(`require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'started'); console.log('line');`) + " 2>&1 | tail -1";
-  await assert.rejects(store.start(owner, { command: rejected, timeoutSeconds: 60 }), /task_start rejected.*task_logs/);
+  await assert.rejects(store.start(owner, { command: rejected, timeoutSeconds: 60 }), /task_start rejected.*logPath/);
   await assert.rejects(stat(marker), { code: "ENOENT" });
   assert.deepEqual(await store.list(owner.id), []);
   const command = node("for(let i=0;i<100;i++) console.log('early-'+i); console.error('live-stderr'); setTimeout(()=>console.log('late'),700);");
@@ -105,7 +94,6 @@ test("filtered commands are rejected before execution or task creation; retry ke
   assert.ok(live.text.includes("early-0\n"));
   assert.ok(live.text.includes("early-99\n"));
   assert.ok(live.text.includes("live-stderr\n"));
-  assert.equal((await store.tail(owner.id, task.id, { tailLines: 1, filter: "early-" })).text, "early-99");
   await finished(store, owner.id, task.id);
   const full = await store.readLog(owner.id, task.id);
   assert.ok(full.text.startsWith("early-0\n"));
@@ -241,11 +229,6 @@ test("live UTF-8 fragments wait for complete characters and terminal fragments d
   await finished(store, owner.id, broken.id);
   const end = await store.readLog(owner.id, broken.id, { after: 0 });
   assert.equal(end.end, 1); assert.equal(end.totalBytes, 1);
-  const huge = await store.start(owner, { command: node("console.log('中'.repeat(10000))"), timeoutSeconds: 60 });
-  await finished(store, owner.id, huge.id);
-  const tail = await store.tail(owner.id, huge.id);
-  assert.ok(Buffer.byteLength(tail.text) <= 16384);
-  assert.ok(!tail.text.includes("�")); assert.equal(tail.displayTruncated, true);
 });
 
 test("the same attached tool definitions execute for Pi, Codex and Antigravity and isolate callers", async t => {
@@ -268,7 +251,7 @@ test("the same attached tool definitions execute for Pi, Codex and Antigravity a
     assert.equal(guided.env, creation.env);
     assert.equal(guided.config.model, "test-model");
     assert.ok(guided.config.systemPrompt.startsWith(`${existingConfig.systemPrompt}\n\n`));
-    for (const text of ["task_start", "paseo-background-tasks", "task_logs", "timeoutSeconds", "sandbox", "exit code", "notifyOnExit"]) {
+    for (const text of ["task_start", "paseo-background-tasks", "logPath", "task_list", "timeoutSeconds", "sandbox", "exit code", "notifyOnExit"]) {
       assert.ok(guided.config.systemPrompt.includes(text), text);
     }
     // The daemon persists config.systemPrompt for resume and may pass it to children.
@@ -276,7 +259,7 @@ test("the same attached tool definitions execute for Pi, Codex and Antigravity a
     const fresh = await create({ request: { config: { provider, cwd: owner.cwd } } });
     assert.ok(fresh.config.systemPrompt.startsWith("[Paseo background-tasks]"));
     const attached = await hook({ request });
-    assert.equal(attached.tools.length, 4);
+    assert.equal(attached.tools.length, 3);
     assert.equal(attached.env.EXISTING, "1");
     if (provider === "antigravity" || provider === "pi") {
       assert.ok(attached.env.PASEO_BACKGROUND_TASKS_SOCKET);
@@ -291,14 +274,17 @@ test("the same attached tool definitions execute for Pi, Codex and Antigravity a
     const context = { agent, paseo: { agents: { ref: () => ({ refresh: async () => {}, current: () => ({ provider, status: "running" }) }) } } as any, signal: new AbortController().signal };
     const start = tools.get("task_start")!;
     assert.throws(() => start.input.parse({ command: "true" }));
-    await assert.rejects(async () => start.execute(start.input.parse({ command: "npm test | tail -20", timeoutSeconds: 60 }), context), /task_logs/);
+    await assert.rejects(async () => start.execute(start.input.parse({ command: "npm test | tail -20", timeoutSeconds: 60 }), context), /logPath/);
     const result = await start.execute(start.input.parse({ command: "printf 'original output\n'", timeoutSeconds: 60 }), context);
     const task = (result.structuredContent as any).task;
+    assert.ok(task.logPath.endsWith("/output.log"));
     await finished(store, agent.id, task.id);
-    const logs = tools.get("task_logs")!;
-    const output = await logs.execute(logs.input.parse({ taskId: task.id }), context);
-    assert.equal((output.structuredContent as any).text, "original output");
-    await assert.rejects(async () => logs.execute(logs.input.parse({ taskId: task.id }), { ...context, agent: { ...agent, id: "someone-else" } }));
+    const list = tools.get("task_list")!;
+    const inspected = await list.execute(list.input.parse({ taskId: task.id }), context);
+    assert.equal((inspected.structuredContent as any).task.state, "completed");
+    assert.equal((inspected.structuredContent as any).task.logPath, task.logPath);
+    assert.equal(await readFile(task.logPath, "utf8"), "original output\n");
+    await assert.rejects(async () => list.execute(list.input.parse({ taskId: task.id }), { ...context, agent: { ...agent, id: "someone-else" } }));
   }
   assert.equal(await hook({ request: { provider: "claude", purpose: "interactive", tools: [] } }), undefined);
   assert.equal(await hook({ request: { provider: "pi", purpose: "history", tools: [] } }), undefined);
@@ -348,22 +334,6 @@ test("stop() on a starting task before runnerPid is recorded writes the stop fil
   }));
   assert.equal(await store.stop(owner.id, id), true);
   assert.equal((await readFile(join(dir, "stop"), "utf8")).trim(), "stop");
-});
-
-test("tail() keeps before cursor within bounds on invalid UTF-8 and avoids rescanning filtered pages", async t => {
-  const { store, owner } = await fixture(t);
-  const task = await store.start(owner, {
-    command: node("process.stdout.write(Buffer.concat([Buffer.from('first\\n'), Buffer.alloc(40, 0xff), Buffer.from('\\nMATCH-END\\n')]))"),
-    timeoutSeconds: 60,
-  });
-  await finished(store, owner.id, task.id);
-  const filtered = await store.tail(owner.id, task.id, { filter: "MATCH-END" });
-  assert.equal(filtered.text, "MATCH-END");
-  assert.equal(filtered.before, filtered.scannedStart);
-  const page = await store.tail(owner.id, task.id, { tailLines: 1 });
-  assert.ok(page.before <= page.scannedEnd);
-  const older = await store.tail(owner.id, task.id, { before: page.before });
-  assert.ok(older.text.includes("first"));
 });
 
 test("cgroup scope stops descendants that detach into a new session", async t => {

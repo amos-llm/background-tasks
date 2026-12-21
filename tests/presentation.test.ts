@@ -6,7 +6,7 @@ import { latestTask } from "../client/task-presentation";
 const running: ManagedTask = {
   id: "e24c2613-f14b-463b-9def-880fc8d37204", command: "npm run dev", cwd: "/tmp", provider: "pi",
   state: "running", createdAt: 1000, endedAt: null, pid: 100, exitCode: null, exitSignal: null,
-  logBytes: 100, logTruncated: false, error: null,
+  logBytes: 100, logPath: "/tmp/output.log", logTruncated: false, error: null,
 };
 test("paused logs cannot keep showing running after the task directory reports completion", () => {
   const completed = { ...running, state: "completed" as const, endedAt: 2000, exitCode: 0 };

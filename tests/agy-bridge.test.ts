@@ -120,7 +120,7 @@ test("Antigravity stdio MCP bridge exposes tools, executes tasks, isolates agent
   const standaloneCall = await standalone.request("tools/call", { name: "task_start", arguments: { command: "true", timeoutSeconds: 60 } });
   assert.equal(standaloneCall.result.isError, true);
 
-  // Authenticated Antigravity session inside Paseo executes all 4 tools.
+  // Authenticated Antigravity session inside Paseo executes all 3 tools.
   const client = startMcpClient(stdioScript, {
     PASEO_BACKGROUND_TASKS_SOCKET: opened.env.PASEO_BACKGROUND_TASKS_SOCKET,
     PASEO_BACKGROUND_TASKS_TOKEN: opened.env.PASEO_BACKGROUND_TASKS_TOKEN,
@@ -130,7 +130,7 @@ test("Antigravity stdio MCP bridge exposes tools, executes tasks, isolates agent
   await client.request("initialize", { protocolVersion: "2025-11-25" });
   client.notify("notifications/initialized");
   const listed = await client.request("tools/list");
-  assert.deepEqual(listed.result.tools.map((tool: any) => tool.name), ["task_start", "task_logs", "task_stop", "task_list"]);
+  assert.deepEqual(listed.result.tools.map((tool: any) => tool.name), ["task_start", "task_stop", "task_list"]);
   const startSchema = listed.result.tools.find((tool: any) => tool.name === "task_start").inputSchema;
   assert.deepEqual(startSchema.required, ["command", "timeoutSeconds"]);
 
@@ -141,9 +141,9 @@ test("Antigravity stdio MCP bridge exposes tools, executes tasks, isolates agent
   // Output-filtering command is rejected cleanly as MCP isError without creating a task.
   const rejected = await client.request("tools/call", { name: "task_start", arguments: { command: "npm test | tail -20", timeoutSeconds: 60 } });
   assert.equal(rejected.result.isError, true);
-  assert.match(rejected.result.content[0].text, /task_logs/);
+  assert.match(rejected.result.content[0].text, /logPath/);
 
-  // Real task_start -> task_status -> task_logs -> task_list -> completion notification.
+  // Real task_start -> task_list(taskId) -> direct logPath read -> task_list -> completion notification.
   const started = await client.request("tools/call", {
     name: "task_start",
     arguments: { command: "printf 'agy-line-1\\nagy-line-2\\n'; sleep 0.2", timeoutSeconds: 60, label: "Agy 演示", instruction: "继续检查。" },
@@ -152,21 +152,22 @@ test("Antigravity stdio MCP bridge exposes tools, executes tasks, isolates agent
   const parsedText = JSON.parse(started.result.content[0].text);
   assert.equal(parsedText.task.provider, "antigravity");
   assert.equal(parsedText.task.id, started.result.structuredContent.task.id);
+  assert.ok(parsedText.task.logPath.endsWith("/output.log"));
   const taskId = parsedText.task.id;
 
-  // Wait for completion and verify task_logs, task_list, and completion notification.
+  // Wait for completion and verify task_list(taskId), direct logPath content, task_list, and completion notification.
   let status;
   for (let attempt = 0; attempt < 100; attempt++) {
-    status = (await client.request("tools/call", { name: "task_logs", arguments: { taskId } })).result.structuredContent.task;
+    status = (await client.request("tools/call", { name: "task_list", arguments: { taskId } })).result.structuredContent.task;
     if (!isActiveTask(status)) break;
     await delay(25);
   }
   assert.equal(status.state, "completed");
-  const logs = (await client.request("tools/call", { name: "task_logs", arguments: { taskId, filter: "line-2" } })).result.structuredContent;
-  assert.equal(logs.text, "agy-line-2");
+  assert.equal(await (await import("node:fs/promises")).readFile(status.logPath, "utf8"), "agy-line-1\nagy-line-2\n");
   const taskList = (await client.request("tools/call", { name: "task_list", arguments: {} })).result.structuredContent;
   assert.equal(taskList.total, 1);
   assert.equal(taskList.tasks[0].id, taskId);
+  assert.equal(taskList.tasks[0].logPath, status.logPath);
 
   // Verify task_stop cancels and stops a running task, and deleteLogs removes records/logs.
   const longRunning = (await client.request("tools/call", { name: "task_start", arguments: { command: "sleep 60", timeoutSeconds: 60 } })).result.structuredContent.task;
@@ -273,14 +274,17 @@ test("Antigravity bridge preserves multi-byte UTF-8 payloads across chunked sock
   });
   assert.notEqual(started.result.isError, true);
   const taskId = started.result.structuredContent.task.id;
+  let inspected;
   for (let i = 0; i < 100; i++) {
-    const st = (await client.request("tools/call", { name: "task_logs", arguments: { taskId } })).result.structuredContent.task;
-    if (!isActiveTask(st)) break;
+    inspected = (await client.request("tools/call", { name: "task_list", arguments: { taskId } })).result.structuredContent.task;
+    if (!isActiveTask(inspected)) break;
     await delay(25);
   }
-  const logs = (await client.request("tools/call", { name: "task_logs", arguments: { taskId } })).result.structuredContent;
-  assert.ok(!logs.text.includes("\uFFFD"), "chunked UTF-8 response must not contain replacement characters");
-  assert.equal(logs.task.instruction, instruction);
+  assert.equal(inspected.instruction, instruction);
+  assert.equal(started.result.structuredContent.text, undefined);
+  const rawLog = await (await import("node:fs/promises")).readFile(inspected.logPath, "utf8");
+  assert.ok(rawLog.includes("你好世界"));
+  assert.ok(!rawLog.includes("\uFFFD"));
 });
 
 test("Pi direct MCP extension registers exposure=direct only in Paseo sessions, injects guidance for legacy sessions, and executes tasks", async t => {
@@ -386,7 +390,7 @@ test("Pi direct MCP extension registers exposure=direct only in Paseo sessions, 
   const init = await client.request("initialize", { protocolVersion: "2025-11-25" });
   assert.match(init.result.instructions, /task_start/);
   const listed = await client.request("tools/list");
-  assert.deepEqual(listed.result.tools.map((tool: any) => tool.name), ["task_start", "task_logs", "task_stop", "task_list"]);
+  assert.deepEqual(listed.result.tools.map((tool: any) => tool.name), ["task_start", "task_stop", "task_list"]);
   const started = await client.request("tools/call", {
     name: "task_start",
     arguments: { command: "printf 'pi-direct-ok\\n'", timeoutSeconds: 60, label: "Pi Direct" },

@@ -222,7 +222,7 @@ export class AntigravityMcpBridge {
     });
   }` : "";
     return `// Managed by Paseo background-tasks plugin.
-// Exposes task_start / task_logs / task_stop / task_list as direct top-level MCP tools
+// Exposes task_start / task_stop / task_list as direct top-level MCP tools
 // in Paseo Pi sessions, and stays completely silent when Pi runs outside Paseo.
 export default function (pi) {
   const socketPath = process.env.PASEO_BACKGROUND_TASKS_SOCKET || "";

@@ -14,7 +14,7 @@ import { assertUnfilteredTaskCommand } from "./command-policy";
 
 const execFileAsync = promisify(execFile);
 
-const recordSchema = managedTaskSchema.omit({ logBytes: true, notificationStatus: true }).extend({
+const recordSchema = managedTaskSchema.omit({ logBytes: true, logPath: true, notificationStatus: true }).extend({
   agentId: z.string(), runnerPid: z.number().nullable(), runnerStart: z.string().nullable(),
   start: z.string().nullable(), timeoutSeconds: z.number().optional(),
   stopReason: z.string().nullable(),
@@ -36,8 +36,8 @@ function configured(name: string, fallback: number) {
 }
 function missing(error: unknown) { return (error as NodeJS.ErrnoException).code === "ENOENT"; }
 function agentKey(agentId: string) { return createHash("sha256").update(agentId).digest("hex"); }
-function publicTask(record: Record, logBytes: number): ManagedTask {
-  return managedTaskSchema.parse({ ...record, logBytes });
+function publicTask(record: Record, logBytes: number, logPath: string): ManagedTask {
+  return managedTaskSchema.parse({ ...record, logBytes, logPath });
 }
 function utf8End(buffer: Buffer) {
   if (!buffer.length) return 0;
@@ -81,6 +81,9 @@ export class ManagedTaskStore {
   private directory(agentId: string, id: string) {
     taskIdSchema.parse(id);
     return join(this.root, agentKey(agentId), id);
+  }
+  private logPath(agentId: string, id: string) {
+    return join(this.directory(agentId, id), "output.log");
   }
   private putIndex(record: Record) {
     let bucket = this.index.get(record.agentId);
@@ -195,11 +198,12 @@ export class ManagedTaskStore {
     };
   }
   private async bytes(record: Record) {
-    try { return (await stat(join(this.directory(record.agentId, record.id), "output.log"))).size; }
+    try { return (await stat(this.logPath(record.agentId, record.id))).size; }
     catch (error) { if (missing(error)) return 0; throw error; }
   }
   private async view(record: Record): Promise<ManagedTask> {
-    const result = publicTask(record, await this.bytes(record));
+    const logPath = this.logPath(record.agentId, record.id);
+    const result = publicTask(record, await this.bytes(record), logPath);
     result.notificationStatus = await this.notificationStatus(record);
     if (isActiveTask(result)) {
       const runner = record.runnerPid ? await readProcess(record.runnerPid) : null;
@@ -216,7 +220,7 @@ export class ManagedTaskStore {
           error: "任务 runner 已退出，日志采集可能中断，无法确认退出码；已保存日志仍可查看",
         };
         await this.persistRecord(terminal).catch(() => {});
-        const terminalView = publicTask(terminal, result.logBytes);
+        const terminalView = publicTask(terminal, result.logBytes, logPath);
         terminalView.notificationStatus = result.notificationStatus;
         return terminalView;
       }
@@ -492,32 +496,5 @@ export class ManagedTaskStore {
       return { text: data.subarray(0, length).toString("utf8"), start, end: start + length,
         totalBytes: size, hasEarlier: start > 0, task };
     } finally { await file.close(); }
-  }
-  async tail(agentId: string, id: string, options: { tailLines?: number; filter?: string; before?: number } = {}) {
-    const page = await this.readLog(agentId, id, { before: options.before, limit: 65536 });
-    const lines = page.text.split("\n");
-    if (lines.at(-1) === "") lines.pop();
-    let position = page.start;
-    const entries = lines.map(text => {
-      const entry = { text, start: position, bytes: Buffer.byteLength(text) };
-      position += entry.bytes + 1;
-      return entry;
-    }).filter(entry => !options.filter || entry.text.includes(options.filter));
-    const selected = entries.slice(-(options.tailLines ?? 20));
-    let selectedBytes = selected.reduce((total, entry) => total + entry.bytes + 1, -1);
-    while (selected.length > 1 && selectedBytes > 16384) selectedBytes -= selected.shift()!.bytes + 1;
-    // Clip a single enormous line on a character boundary, keeping a cursor for its omitted prefix.
-    const bytes = Buffer.from(selected.map(entry => entry.text).join("\n"));
-    let offset = Math.max(0, bytes.length - 16384);
-    while (offset < bytes.length && (bytes[offset] & 0xc0) === 0x80) offset++;
-    const text = bytes.subarray(offset).toString("utf8");
-    const rawBefore = !selected.length || (options.filter && selected.length === entries.length && offset === 0)
-      ? page.start
-      : selected[0].start + offset;
-    const before = Math.min(page.end, Math.max(page.start, rawBefore));
-    return { task: page.task, text, before, hasEarlier: before > 0,
-      scannedStart: page.start, scannedEnd: page.end, scannedBytes: page.end - page.start,
-      displayTruncated: bytes.length > 16384 || selected.length < entries.length,
-      note: "Only the latest 64 KiB page was searched. Use before to read older output; filtering never changes the saved log." };
   }
 }

@@ -17,7 +17,7 @@ export const managedTaskSchema = z.object({
   state: managedStateSchema, createdAt: z.number(), endedAt: z.number().nullable(),
   timeoutSeconds: z.number().optional(),
   pid: z.number().nullable(), exitCode: z.number().nullable(), exitSignal: z.string().nullable(),
-  logBytes: z.number(), logTruncated: z.boolean(), error: z.string().nullable(),
+  logBytes: z.number(), logPath: z.string(), logTruncated: z.boolean(), error: z.string().nullable(),
 });
 export type ManagedTask = z.infer<typeof managedTaskSchema>;
 export function isActiveTask(task: Pick<ManagedTask, "state">) {
@@ -46,15 +46,10 @@ export const stopManagedTask = defineRpc({
   output: z.object({ stopped: z.boolean() }),
 });
 export const taskStartInput = z.object({
-  command: z.string().trim().min(1).max(65536).describe("Original foreground command with full stdout/stderr. No output-limiting pipes such as npm test | tail or npm run dev | grep: common filters are rejected before execution. Retry without the filter; use task_logs tailLines/filter/before to limit only the agent's view. Do not bypass with another shell tool."),
+  command: z.string().trim().min(1).max(65536).describe("Original foreground command with full stdout/stderr. No output-limiting pipes such as npm test | tail or npm run dev | grep: common filters are rejected before execution. Retry without the filter; read or search the returned logPath file directly on demand (read-only) to limit only the agent's view. Do not bypass with another shell tool."),
   cwd: z.string().min(1).optional().describe("Working directory; defaults to the calling agent's directory."),
   timeoutSeconds: z.number().int().min(1).max(604800).describe("Required execution timeout in seconds (1 to 604800, up to 7 days). Choose a duration appropriate for the command."),
   label: z.string().trim().min(1).max(120).optional().describe("Short task name."),
   instruction: z.string().trim().min(1).max(2000).optional().describe("What to do when the task finishes, for example inspect failed tests and continue the original task."),
   notifyOnExit: z.boolean().default(true).describe("Automatically resume the owning agent with a short completion notice when idle. Do not sleep or poll just to wait. Set false only when deliberately monitoring completion yourself."),
-});
-export const taskLogsInput = z.object({
-  taskId: taskIdSchema, tailLines: z.number().int().min(1).max(1000).default(20),
-  filter: z.string().max(1000).optional().describe("Literal, case-sensitive text filter, applied when reading saved output."),
-  before: z.number().int().nonnegative().optional().describe("Byte cursor from a previous response to search an older page."),
 });

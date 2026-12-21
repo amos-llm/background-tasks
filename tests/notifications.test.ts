@@ -69,7 +69,7 @@ test("busy agents queue results; idle delivery includes each result and instruct
   const delivered = events(f.sent[0]);
   assert.deepEqual(new Set(delivered.map(event => event.taskId)), new Set([first.id, second.id]));
   const results = JSON.parse(f.sent[0].text.split("\n")[1]).results;
-  assert.deepEqual(results.find((result: any) => result.taskId === first.id), { taskId: first.id, label: "Tests", state: "completed", exitCode: 0, exitSignal: null, instruction: "Inspect failures and continue." });
+  assert.deepEqual(results.find((result: any) => result.taskId === first.id), { taskId: first.id, label: "Tests", state: "completed", exitCode: 0, exitSignal: null, instruction: "Inspect failures and continue.", logPath: first.logPath });
   assert.equal(results.find((result: any) => result.taskId === second.id).exitCode, 7);
   assert.equal(results.find((result: any) => result.taskId === second.id).state, "failed");
   assert.ok(!f.sent[0].text.includes("line-299"));

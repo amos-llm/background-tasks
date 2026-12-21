@@ -1,8 +1,8 @@
 # Paseo 后台任务插件
 
-为 Codex / Pi / Antigravity (`agy`) 提供统一的后台任务工具、完整日志存储和实时日志面板。agent 默认只读取最后几行，你可以查看同一任务保存的全部输出。后台任务入口仅显示通过 `task_start` 启动的任务。
+为 Codex / Pi / Antigravity (`agy`) 提供统一的后台任务工具、完整日志存储和实时日志面板。agent 按需直接只读访问返回的 `logPath`，你可以查看同一任务保存的全部输出。后台任务入口仅显示通过 `task_start` 启动的任务。
 
-需要 Paseo >= 0.15.4 和 Linux daemon。Pi 会由插件在首次打开会话时自动写入 `~/.pi/agent/extensions/paseo-background-tasks.js` 扩展，通过本地 Unix socket 桥接以 `exposure: "direct"` 直接将 `task_start` / `task_logs` / `task_stop` / `task_list` 暴露为顶层工具（避免 Pi 默认 `codemode` 隐藏工具导致模型注意不到），并为老会话自动补齐指引；Antigravity (`agy`) 会自动安装 `~/.gemini/config/plugins/paseo-background-tasks` MCP 插件（因为当前 Paseo 内置的 `antigravity-provider` 尚未转发 `mcpServers`）。两者在非 Paseo 环境下均自动静默、不暴露工具。
+需要 Paseo >= 0.15.4 和 Linux daemon。Pi 会由插件在首次打开会话时自动写入 `~/.pi/agent/extensions/paseo-background-tasks.js` 扩展，通过本地 Unix socket 桥接以 `exposure: "direct"` 直接将 `task_start` / `task_stop` / `task_list` 暴露为顶层工具（避免 Pi 默认 `codemode` 隐藏工具导致模型注意不到），并为老会话自动补齐指引；Antigravity (`agy`) 会自动安装 `~/.gemini/config/plugins/paseo-background-tasks` MCP 插件（因为当前 Paseo 内置的 `antigravity-provider` 尚未转发 `mcpServers`）。两者在非 Paseo 环境下均自动静默、不暴露工具。
 
 ```sh
 paseo plugin install git:amos-llm/background-tasks
@@ -20,14 +20,13 @@ paseo plugin install git:amos-llm/background-tasks
 
 | 工具 | 参数和行为 |
 | --- | --- |
-| `task_start` | `command`、`timeoutSeconds`、可选 `cwd` / `label` / `instruction` / `notifyOnExit`；后台执行原始命令，返回任务 ID、状态及最后 20 行；默认完成后自动唤醒所属 agent |
-| `task_logs` | `taskId`、`tailLines`（默认 20）、可选 `filter` / `before`；返回任务状态、时间戳、退出码、指令、通知状态及保存日志的末尾或更早页面 |
+| `task_start` | `command`、`timeoutSeconds`、可选 `cwd` / `label` / `instruction` / `notifyOnExit`；后台执行原始命令，返回任务 ID、状态和 `logPath`（完整实时日志只读路径），不附带日志正文；默认完成后自动唤醒所属 agent |
 | `task_stop` | `taskId`、可选 `deleteLogs`（默认 `false`）；取消待发完成通知并终止任务；`deleteLogs=true` 时一并删除磁盘记录和日志 |
-| `task_list` | 可选 `offset` / `limit`；列出当前 agent 的运行中及历史受管任务 |
+| `task_list` | 可选 `taskId` / `offset` / `limit`；列出当前 agent 的运行中及历史受管任务，或传 `taskId` 查看单个任务的最新状态与 `logPath` |
 
-传给 `task_start` 的命令应保持前台运行，不要自行追加 `&` 或仅为减少 agent 输出而添加 `| tail` / `| grep`。输出筛选交给 `task_logs`：`filter` 是区分大小写的字面文本，只影响读取结果，原始日志不会改变。每次查询最多搜索一个 64 KiB 日志页面；返回 `before`、`hasEarlier` 和扫描范围，继续传入 `before` 可搜索更早内容。返回给模型的日志文本最多 16 KiB。
+传给 `task_start` 的命令应保持前台运行，不要自行追加 `&` 或仅为减少 agent 输出而添加 `| tail` / `| grep`。需要查看或检索输出时，agent 直接只读访问返回的 `logPath`（例如用 `rg`、`sed`、`tail` 或文件读取工具按需查看），原始完整日志不会被裁剪或修改。
 
-启动入口会在创建任务和执行命令前，拒绝管道下游直接使用 `grep` / `egrep` / `fgrep` / `rg` / `head` / `tail` / `sed` / `awk` 的常见写法（包括 `|&`、常见 `env` / `stdbuf` 包装和 `bash -c` / `sh -c` 字符串）。例如 `npm test 2>&1 | tail -50` 必须改为 `npm test`，再通过 `task_logs` 的 `tailLines: 50` 读取摘要；`npm run dev | grep ready` 必须改为 `npm run dev`，再用 `filter: "ready"` 查询。拒绝时不创建任务、不执行也不自动改写命令，并提示 agent 重试原命令，不要改用其他 shell 绕过。普通文件搜索、参数里的字面文本和注释不受此检查影响。
+启动入口会在创建任务和执行命令前，拒绝管道下游直接使用 `grep` / `egrep` / `fgrep` / `rg` / `head` / `tail` / `sed` / `awk` 的常见写法（包括 `|&`、常见 `env` / `stdbuf` 包装和 `bash -c` / `sh -c` 字符串）。例如 `npm test 2>&1 | tail -50` 必须改为 `npm test`，`npm run dev | grep ready` 必须改为 `npm run dev`，随后直接只读检索返回的 `logPath`。拒绝时不创建任务、不执行也不自动改写命令，并提示 agent 重试原命令，不要改用其他 shell 绕过。普通文件搜索、参数里的字面文本和注释不受此检查影响。
 
 这项检查用于拦截常见日志丢失错误，并非完整 Bash 解析或执行拦截：脚本内部、动态构造的命令、其他过滤器和输出重定向仍可能丢失输出；程序自身缓冲也可能延迟日志。已有 agent 在插件重载后重新获得工具时同样受启动检查约束，但不会自动更新其持久化的启动指引。任务日志仅能保存命令实际输出到 runner 的内容。
 
@@ -41,7 +40,7 @@ paseo plugin install git:amos-llm/background-tasks
 {"command":"npm test","timeoutSeconds":600,"label":"运行测试","instruction":"检查失败项，修复后继续原任务。"}
 ```
 
-完成消息包含任务 ID、名称、状态、退出码、退出信号和完整后续指令，每条最多合并 8 个结果，消息较大时自动分批；agent 根据通知继续，需要输出或更多详情时调用 `task_logs`。客户端时间线会读取保留中的任务记录，分别展示成功、失败等实际状态和退出码，点击通知可重新打开对应日志；记录删除或过期后显示不可用提示。任务在 `task_start` 返回前已经结束时，直接返回结果并记录已投递，不再额外唤醒。
+完成消息包含任务 ID、名称、状态、退出码、退出信号、完整后续指令和 `logPath`，每条最多合并 8 个结果，消息较大时自动分批；agent 根据通知继续，需要查看或检索输出时直接只读访问 `logPath`。客户端时间线会读取保留中的任务记录，分别展示成功、失败等实际状态和退出码，点击通知可重新打开对应日志；记录删除或过期后显示不可用提示。任务在 `task_start` 返回前已经结束时，直接返回结果并记录已投递，不再额外唤醒。
 
 手动终止任务会取消其待发通知；用户取消 agent 回合或归档会话时，也会取消此前任务的待通知状态。已发出的消息无法撤回。关闭或忙碌的会话不会被强制打断；发送时使用非中断模式处理检查空闲后的竞态。显式设置 `notifyOnExit:false` 可关闭自动续跑，该模式下需自行确认任务完成。
 

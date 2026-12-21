@@ -148,6 +148,6 @@ export class TaskCompletionNotifier {
 }
 
 function completionMessage(tasks: Awaited<ReturnType<ManagedTaskStore["get"]>>[]) {
-  const results = tasks.map(({ id, label, state, exitCode, exitSignal, instruction }) => ({ taskId: id, label: label ?? null, state, exitCode, exitSignal, instruction: instruction ?? null }));
-  return `后台任务已完成：${tasks.map(task => task.id).join(", ")}。请根据以下结果和后续指令继续；需要输出或更多详情时使用 task_logs。\n${JSON.stringify({ results })}`;
+  const results = tasks.map(({ id, label, state, exitCode, exitSignal, instruction, logPath }) => ({ taskId: id, label: label ?? null, state, exitCode, exitSignal, instruction: instruction ?? null, logPath }));
+  return `后台任务已完成：${tasks.map(task => task.id).join(", ")}。请根据以下结果和后续指令继续；需要查看或检索输出时请直接只读访问对应的 logPath。\n${JSON.stringify({ results })}`;
 }

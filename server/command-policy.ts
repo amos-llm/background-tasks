@@ -100,7 +100,7 @@ export function assertUnfilteredTaskCommand(command: string, depth = 0): void {
     if (token.kind !== "operator" || !["|", "|&"].includes(token.value)) continue;
     const target = commandAt(tokens, index + 1);
     if (target && outputFilters.has(target.name)) {
-      throw new Error(`task_start rejected an output-filtering pipeline (| ${target.name}): it would discard or buffer live logs before capture. Retry task_start with the original foreground command, without the output filter. Use task_logs with tailLines/filter/before to limit only the agent's view; the user must retain the full live log. Do not switch to another shell tool. The command was not started or modified.`);
+      throw new Error(`task_start rejected an output-filtering pipeline (| ${target.name}): it would discard or buffer live logs before capture. Retry task_start with the original foreground command, without the output filter. Read or search the returned logPath file directly on demand (read-only) to limit only the agent's view; the user must retain the full live log. Do not switch to another shell tool. The command was not started or modified.`);
     }
   }
   // Recognize common quoted shell wrappers without treating arbitrary quoted

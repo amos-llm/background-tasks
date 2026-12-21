@@ -29,7 +29,7 @@ test("rejects common output-filtering pipelines and tells the agent how to retry
   ]) {
     assert.throws(() => assertUnfilteredTaskCommand(command), error => {
       assert.ok(error instanceof Error);
-      for (const text of ["task_start", "original foreground command", "task_logs", "tailLines/filter/before", "not started or modified"]) {
+      for (const text of ["task_start", "original foreground command", "logPath", "read-only", "not started or modified"]) {
         assert.ok(error.message.includes(text), text);
       }
       return true;

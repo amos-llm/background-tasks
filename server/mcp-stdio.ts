@@ -88,7 +88,7 @@ async function handle(message) {
         capabilities: { tools: {} },
         serverInfo: { name: "paseo-background-tasks", version: "0.2.2" },
         ...(active ? {
-          instructions: "Use task_start (with command and explicit timeoutSeconds) instead of bash/run_command for servers, watchers, builds, tests, typechecks, installs, background jobs, or commands needing full user-visible logs. Never pipe output through grep/rg/head/tail/sed/awk; use task_logs to read or filter output. task_start defaults to notifyOnExit=true and automatically wakes you in a new turn when idle — NEVER run sleep or poll task_logs to wait; end your turn immediately so the completion notification can arrive.",
+          instructions: "Use task_start (with command and explicit timeoutSeconds) instead of bash/run_command for servers, watchers, builds, tests, typechecks, installs, background jobs, or commands needing full user-visible logs. Never pipe output through grep/rg/head/tail/sed/awk; read or search the returned logPath directly on demand (read-only). task_start defaults to notifyOnExit=true and automatically wakes you in a new turn when idle — NEVER run sleep or poll task_list/logPath to wait; end your turn immediately so the completion notification can arrive.",
         } : {}),
       });
       return;
