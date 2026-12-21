@@ -1,7 +1,7 @@
 import { InteractivePressable } from "./interactive-pressable";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon } from "@getpaseo/plugin/client/ui";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
 import { isActiveTask, type ManagedTask } from "../shared/managed";
 import { ManagedRow } from "./managed-tasks";
@@ -26,7 +26,9 @@ interface TaskPopoverProps {
 }
 export function TaskPopover({ state, theme, compact, stopping, actionError, onRefresh, onStopManaged, onOpenLogs }: TaskPopoverProps) {
   const [refreshing, setRefreshing] = useState(false);
-  const [section, setSection] = useState<"active" | "recent">("active");
+  const [section, setSection] = useState<"active" | "recent">(() =>
+    state && !state.loading && !state.managedTasks.some(isActiveTask) && state.managedTasks.length > 0 ? "recent" : "active");
+  const initialized = useRef(!!state && !state.loading);
   const colors = theme.colors;
   const error = actionError || state?.error;
   const loading = !state || state.loading;
@@ -34,7 +36,11 @@ export function TaskPopover({ state, theme, compact, stopping, actionError, onRe
   const managed = state?.managedTasks.filter(isActiveTask) ?? [];
   const recent = state?.managedTasks.filter(task => !isActiveTask(task))
     .sort((a, b) => (b.endedAt ?? b.createdAt) - (a.endedAt ?? a.createdAt)) ?? [];
-  useEffect(() => { if (managed.length === 0 && recent.length > 0) setSection("recent"); }, [managed.length, recent.length]);
+  useEffect(() => {
+    if (loading || initialized.current) return;
+    initialized.current = true;
+    if (managed.length === 0 && recent.length > 0) setSection("recent");
+  }, [loading, managed.length, recent.length]);
   const shown = section === "active" ? managed : recent.slice(0, 20);
   const count = managed.length;
   async function refresh() {

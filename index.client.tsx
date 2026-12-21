@@ -2,7 +2,7 @@ import type { PluginButtonRegistration, PluginClientContext, PluginButtonContent
 import { useEffect, useState } from "react";
 
 import { TaskPopover, type TaskListState } from "./client/task-list";
-import { isSupportedProvider, listManagedTasks, readTaskLog, stopManagedTask, type ManagedTask } from "./shared/managed";
+import { isActiveTask, isSupportedProvider, listManagedTasks, readTaskLog, stopManagedTask, type ManagedTask } from "./shared/managed";
 import { TaskLogSidebar, type ReadLog } from "./client/managed-tasks";
 import { CompletionNotice, completionNoticeSchema } from "./client/completion-notice";
 import { completionNoticeKind, transformCompletionNotice } from "./client/completion-transform";
@@ -74,8 +74,10 @@ export default function contribute(client: PluginClientContext) {
       return () => { mounted = false; };
     }, [props.agentId, ids]);
     const state = states.get(props.agentId);
+    const startTask = props.item.kind === startNoticeKind ? state?.managedTasks.find(t => t.id === props.item.data.taskIds[0]) : undefined;
+    const caption = props.item.kind === startNoticeKind ? (!startTask || isActiveTask(startTask) ? "后台任务已启动" : "后台任务") : undefined;
     return <CompletionNotice taskIds={props.item.data.taskIds} tasks={state?.managedTasks ?? []}
-      caption={props.item.kind === startNoticeKind ? "后台任务已启动" : undefined}
+      caption={caption}
       theme={props.theme} compact={props.layout.compact} loading={!resolved || !state || state.loading} error={state?.error}
       onOpen={taskId => openLogs(props.agentId, taskId)} onRetry={() => void refresh(props.agentId)} />;
   }

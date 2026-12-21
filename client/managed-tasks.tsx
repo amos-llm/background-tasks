@@ -61,6 +61,11 @@ function LogViewer({ agentId, task, theme, readLog, compact, stopping, onStop }:
   const lastScrollY = useRef(0);
   const loadRef = useRef<(direction: Direction) => Promise<void>>(async () => {});
   const [notice, setNotice] = useState<string | null>(null);
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(null), 2500);
+    return () => clearTimeout(timer);
+  }, [notice]);
   const [searching, setSearching] = useState(false);
   const [query, setQuery] = useState("");
   useEffect(() => {
